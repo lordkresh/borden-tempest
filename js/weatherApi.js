@@ -1,4 +1,4 @@
-import { haversineMiles } from './geoMath.js';
+import { haversineMiles, isPointInGeometry } from './geoMath.js';
 
 const NWS_BASE = 'https://api.weather.gov';
 const OPEN_METEO_BASE = 'https://api.open-meteo.com/v1/forecast';
@@ -163,12 +163,16 @@ function isAbortError(err) {
   return msg.includes('aborted') || msg.includes('timeout');
 }
 
+function is4xxFailFast(status) {
+  return Number.isFinite(status) && status >= 400 && status < 500 && status !== 408 && status !== 429;
+}
+
 function computeBackoffMs(attemptIndex, baseDelayMs = DEFAULT_RETRY_BASE_MS, retryAfterMs = null) {
   const safeBase = Math.max(0, Number.isFinite(baseDelayMs) ? baseDelayMs : DEFAULT_RETRY_BASE_MS);
   const exp = safeBase * (2 ** attemptIndex);
   // Bounded deterministic-ordered jitter within [0, 0.2 * safeBase] so delay(n+1) > delay(n)
   const jitter = safeBase > 0 ? Math.floor(Math.random() * Math.max(1, Math.round(safeBase * 0.2))) : 0;
-  const computed = exp + jitter;
+  const computed = Math.min(MAX_RETRY_AFTER_MS, exp + jitter);
   if (retryAfterMs != null && Number.isFinite(retryAfterMs) && retryAfterMs > 0) {
     return Math.min(MAX_RETRY_AFTER_MS, Math.max(computed, retryAfterMs));
   }
@@ -268,11 +272,11 @@ async function fetchAttemptWithTimeout(url, {
     }
 
     if (!resp.ok) {
-      const retryable = RETRYABLE_HTTP_STATUSES.has(status);
+      const retryable = RETRYABLE_HTTP_STATUSES.has(status) && !is4xxFailFast(status) && !FAIL_FAST_HTTP_STATUSES.has(status);
       const err = new WeatherApiError(`HTTP ${status}`, {
         code: `HTTP_${status}`,
         status,
-        retryable: retryable && !FAIL_FAST_HTTP_STATUSES.has(status),
+        retryable,
         url
       });
       err.retryAfterMs = parseRetryAfterMs(resp.headers);
@@ -411,6 +415,22 @@ function setCacheEntry(cacheKey, data, ttlMs, fetchedAtMs = Date.now()) {
     fetchedAtMs,
     expiresAt: fetchedAtMs + ttlMs
   });
+}
+
+function dedupeInFlight(cacheKey, fn) {
+  const existing = IN_FLIGHT.get(cacheKey);
+  if (existing) return existing;
+  const req = (async () => {
+    try {
+      return await fn();
+    } finally {
+      if (IN_FLIGHT.get(cacheKey) === req) {
+        IN_FLIGHT.delete(cacheKey);
+      }
+    }
+  })();
+  IN_FLIGHT.set(cacheKey, req);
+  return req;
 }
 
 async function ttlFetchJsonWithMeta(cacheKey, url, ttlMs, {
@@ -1630,12 +1650,13 @@ export async function fetchNwsPointBundle(lat, lon, force = false, options = {})
   const props = pointData?.properties || {};
   const timeZone = options.timeZone || props.timeZone || DEFAULT_TIME_ZONE;
 
+  const runFetch = (key, fn) => (!force ? dedupeInFlight(key, fn) : fn());
   const [forecastRes, hourlyRes, stationsRes, gridRes, countyRes] = await Promise.allSettled([
     props.forecast
-      ? fetchJson(props.forecast, { Accept: 'application/geo+json' }, options.timeoutMs ?? 10000, fetchOpts)
+      ? runFetch(`nws_fc:${rLat},${rLon}`, () => fetchJson(props.forecast, { Accept: 'application/geo+json' }, options.timeoutMs ?? 10000, fetchOpts))
       : Promise.resolve(null),
     props.forecastHourly
-      ? fetchJson(props.forecastHourly, { Accept: 'application/geo+json' }, options.timeoutMs ?? 10000, fetchOpts)
+      ? runFetch(`nws_hr:${rLat},${rLon}`, () => fetchJson(props.forecastHourly, { Accept: 'application/geo+json' }, options.timeoutMs ?? 10000, fetchOpts))
       : Promise.resolve(null),
     props.observationStations
       ? ttlFetchJsonWithMeta(
@@ -1652,7 +1673,7 @@ export async function fetchNwsPointBundle(lat, lon, force = false, options = {})
         )
       : Promise.resolve(null),
     props.forecastGridData
-      ? fetchJson(props.forecastGridData, { Accept: 'application/geo+json' }, options.timeoutMs ?? 12000, fetchOpts)
+      ? runFetch(`nws_grid:${rLat},${rLon}`, () => fetchJson(props.forecastGridData, { Accept: 'application/geo+json' }, options.timeoutMs ?? 12000, fetchOpts))
       : Promise.resolve(null),
     props.county
       ? ttlFetchJsonWithMeta(
@@ -1681,11 +1702,13 @@ export async function fetchNwsPointBundle(lat, lon, force = false, options = {})
     stationFeatures.map(async (sf) => {
       const sid = sf?.properties?.stationIdentifier;
       if (!sid) return null;
-      const obs = await fetchJson(
-        `${NWS_BASE}/stations/${encodeURIComponent(sid)}/observations/latest`,
-        { Accept: 'application/geo+json' },
-        options.obsTimeoutMs ?? 7000,
-        fetchOpts
+      const obs = await runFetch(`nws_obs:${sid}`, () =>
+        fetchJson(
+          `${NWS_BASE}/stations/${encodeURIComponent(sid)}/observations/latest`,
+          { Accept: 'application/geo+json' },
+          options.obsTimeoutMs ?? 7000,
+          fetchOpts
+        )
       );
       const obsProps = obs?.properties || null;
       const obsMs = parseUtcTimestampMs(obsProps?.timestamp);
@@ -1830,10 +1853,15 @@ export async function fetchNwsAlerts(lat, lon, stateCode = null, options = {}) {
   };
   const timeoutMs = options.timeoutMs ?? 12000;
 
+  const runAlertFetch = (key, fn) => (!options.force ? dedupeInFlight(key, fn) : fn());
   const [pointAlertsRes, areaAlertsRes] = await Promise.allSettled([
-    fetchJson(`${NWS_BASE}/alerts/active?point=${rLat},${rLon}`, { Accept: 'application/geo+json' }, timeoutMs, fetchOpts),
+    runAlertFetch(`nws_al_pt:${rLat},${rLon}`, () =>
+      fetchJson(`${NWS_BASE}/alerts/active?point=${rLat},${rLon}`, { Accept: 'application/geo+json' }, timeoutMs, fetchOpts)
+    ),
     stateCode
-      ? fetchJson(`${NWS_BASE}/alerts/active?area=${encodeURIComponent(stateCode)}`, { Accept: 'application/geo+json' }, timeoutMs, fetchOpts)
+      ? runAlertFetch(`nws_al_area:${stateCode}`, () =>
+          fetchJson(`${NWS_BASE}/alerts/active?area=${encodeURIComponent(stateCode)}`, { Accept: 'application/geo+json' }, timeoutMs, fetchOpts)
+        )
       : Promise.resolve({ features: [] })
   ]);
 
@@ -1967,17 +1995,21 @@ export async function fetchOpenMeteo(lat, lon, options = {}) {
     ].join(',')
   });
 
-  const data = await fetchJson(
-    `${OPEN_METEO_BASE}?${params.toString()}`,
-    {},
-    options.timeoutMs ?? 12000,
-    {
-      maxRetries: options.maxRetries ?? DEFAULT_MAX_RETRIES,
-      retryBaseDelayMs: options.retryBaseDelayMs ?? DEFAULT_RETRY_BASE_MS,
-      fetchImpl: options.fetchImpl ?? null,
-      signal: options.signal ?? null
-    }
-  );
+  const omUrl = `${OPEN_METEO_BASE}?${params.toString()}`;
+  const omKey = `om_cur:${numLat.toFixed(4)},${numLon.toFixed(4)}`;
+  const doOmFetch = () =>
+    fetchJson(
+      omUrl,
+      {},
+      options.timeoutMs ?? 12000,
+      {
+        maxRetries: options.maxRetries ?? DEFAULT_MAX_RETRIES,
+        retryBaseDelayMs: options.retryBaseDelayMs ?? DEFAULT_RETRY_BASE_MS,
+        fetchImpl: options.fetchImpl ?? null,
+        signal: options.signal ?? null
+      }
+    );
+  const data = await (!options.force ? dedupeInFlight(omKey, doOmFetch) : doOmFetch());
 
   if (!data || typeof data !== 'object' || (!data.current && !data.hourly)) {
     throw new WeatherApiError('Malformed Open-Meteo response payload', {
@@ -2075,9 +2107,39 @@ export async function fetchSpcOverlayLayer(layerId = 1, force = false, options =
   }
 }
 
+function normalizeWpcEroFeatureCollection(fc) {
+  if (!isValidFeatureCollection(fc)) return { type: 'FeatureCollection', features: [] };
+  const mapOutlook = (raw) => {
+    const u = String(raw || '').trim().toUpperCase();
+    if (!u) return '';
+    if (u.includes('HIGH')) return 'HIGH';
+    if (u.includes('MDT') || u.includes('MODERATE')) return 'MDT';
+    if (u.includes('SLGT') || u.includes('SLIGHT')) return 'SLGT';
+    if (u.includes('MRGL') || u.includes('MARGINAL')) return 'MRGL';
+    return u;
+  };
+  return {
+    ...fc,
+    features: fc.features.map((f) => {
+      const p = f?.properties || {};
+      const existingUpper = p.OUTLOOK ? String(p.OUTLOOK).trim() : '';
+      const rawLower = p.outlook ? String(p.outlook).trim() : '';
+      const mapped = mapOutlook(existingUpper || rawLower);
+      return {
+        ...f,
+        properties: {
+          ...p,
+          OUTLOOK: mapped || existingUpper || rawLower || '',
+          outlook: rawLower || existingUpper || ''
+        }
+      };
+    })
+  };
+}
+
 export async function fetchWpcFloodOutlook(force = false, options = {}) {
   try {
-    return await ttlFetchJson('wpc_ero', WPC_ERO_URL, 15 * 60 * 1000, {
+    const raw = await ttlFetchJson('wpc_ero', WPC_ERO_URL, 15 * 60 * 1000, {
       timeoutMs: options.timeoutMs ?? 10000,
       force,
       validate: isValidFeatureCollection,
@@ -2086,6 +2148,7 @@ export async function fetchWpcFloodOutlook(force = false, options = {}) {
       fetchImpl: options.fetchImpl ?? null,
       signal: options.signal ?? null
     });
+    return normalizeWpcEroFeatureCollection(raw);
   } catch {
     return { type: 'FeatureCollection', features: [] };
   }
@@ -2361,79 +2424,104 @@ export async function fetchSpcPointOutlooks(lat, lon, force = false, options = {
     signal: options.signal ?? null
   };
 
-  const results = await Promise.allSettled(
-    SPC_PIP_LAYERS.map((layerId) => {
-      const url = `${SPC_MAPSERVER_BASE}/${layerId}/query?geometry=${encodeURIComponent(`${rLon},${rLat}`)}&geometryType=esriGeometryPoint&inSR=4326&spatialRel=esriSpatialRelIntersects&outFields=*&returnGeometry=false&f=json`;
-      return fetchJson(url, {}, sharedOpts.timeoutMs, sharedOpts);
-    })
-  );
+  const executeLookup = async () => {
+    const results = await Promise.allSettled(
+      SPC_PIP_LAYERS.map((layerId) => {
+        const url = `${SPC_MAPSERVER_BASE}/${layerId}/query?geometry=${encodeURIComponent(`${rLon},${rLat}`)}&geometryType=esriGeometryPoint&inSR=4326&spatialRel=esriSpatialRelIntersects&outFields=*&returnGeometry=false&f=json`;
+        return fetchJson(url, {}, sharedOpts.timeoutMs, sharedOpts);
+      })
+    );
 
-  const byLayer = {};
-  let succeededCount = 0;
-  SPC_PIP_LAYERS.forEach((layerId, i) => {
-    const r = results[i];
-    if (r.status === 'fulfilled' && r.value && Array.isArray(r.value.features)) {
-      byLayer[layerId] = r.value;
-      succeededCount += 1;
-    } else {
-      byLayer[layerId] = null;
+    const byLayer = {};
+    let pipSucceededCount = 0;
+    SPC_PIP_LAYERS.forEach((layerId, i) => {
+      const r = results[i];
+      if (r.status === 'fulfilled' && r.value && Array.isArray(r.value.features)) {
+        byLayer[layerId] = r.value;
+        pipSucceededCount += 1;
+      } else {
+        byLayer[layerId] = null;
+      }
+    });
+
+    let day1FallbackUsed = false;
+    if (!byLayer[1]) {
+      try {
+        const fbGeo = await ttlFetchJson('spc_lyr:1_fb', SPC_DAY1_FALLBACK_URL, 15 * 60 * 1000, {
+          ...sharedOpts,
+          force,
+          timeoutMs: Math.min(sharedOpts.timeoutMs, 8000),
+          validate: isValidFeatureCollection
+        });
+        const matched = (fbGeo?.features || []).filter((f) => f?.geometry && isPointInGeometry(numLat, numLon, f.geometry));
+        byLayer[1] = { features: matched };
+        day1FallbackUsed = true;
+      } catch {
+        // Leave byLayer[1] as null when fallback also fails
+      }
     }
-  });
 
-  const d1Tor = extractSpcProbFromArcGis(byLayer[3]);
-  const d1TorCig = spcCigRank(extractSpcCigFromArcGis(byLayer[2])) >= spcCigRank(d1Tor.inlineCig)
-    ? extractSpcCigFromArcGis(byLayer[2]) : d1Tor.inlineCig;
-  const d1Hail = extractSpcProbFromArcGis(byLayer[5]);
-  const d1HailCig = spcCigRank(extractSpcCigFromArcGis(byLayer[4])) >= spcCigRank(d1Hail.inlineCig)
-    ? extractSpcCigFromArcGis(byLayer[4]) : d1Hail.inlineCig;
-  const d1Wind = extractSpcProbFromArcGis(byLayer[7]);
-  const d1WindCig = spcCigRank(extractSpcCigFromArcGis(byLayer[6])) >= spcCigRank(d1Wind.inlineCig)
-    ? extractSpcCigFromArcGis(byLayer[6]) : d1Wind.inlineCig;
+    const d1Tor = extractSpcProbFromArcGis(byLayer[3]);
+    const d1TorCig = spcCigRank(extractSpcCigFromArcGis(byLayer[2])) >= spcCigRank(d1Tor.inlineCig)
+      ? extractSpcCigFromArcGis(byLayer[2]) : d1Tor.inlineCig;
+    const d1Hail = extractSpcProbFromArcGis(byLayer[5]);
+    const d1HailCig = spcCigRank(extractSpcCigFromArcGis(byLayer[4])) >= spcCigRank(d1Hail.inlineCig)
+      ? extractSpcCigFromArcGis(byLayer[4]) : d1Hail.inlineCig;
+    const d1Wind = extractSpcProbFromArcGis(byLayer[7]);
+    const d1WindCig = spcCigRank(extractSpcCigFromArcGis(byLayer[6])) >= spcCigRank(d1Wind.inlineCig)
+      ? extractSpcCigFromArcGis(byLayer[6]) : d1Wind.inlineCig;
 
-  const d2Tor = extractSpcProbFromArcGis(byLayer[11]);
-  const d2TorCig = spcCigRank(extractSpcCigFromArcGis(byLayer[10])) >= spcCigRank(d2Tor.inlineCig)
-    ? extractSpcCigFromArcGis(byLayer[10]) : d2Tor.inlineCig;
-  const d2Hail = extractSpcProbFromArcGis(byLayer[13]);
-  const d2HailCig = spcCigRank(extractSpcCigFromArcGis(byLayer[12])) >= spcCigRank(d2Hail.inlineCig)
-    ? extractSpcCigFromArcGis(byLayer[12]) : d2Hail.inlineCig;
-  const d2Wind = extractSpcProbFromArcGis(byLayer[15]);
-  const d2WindCig = spcCigRank(extractSpcCigFromArcGis(byLayer[14])) >= spcCigRank(d2Wind.inlineCig)
-    ? extractSpcCigFromArcGis(byLayer[14]) : d2Wind.inlineCig;
+    const d2Tor = extractSpcProbFromArcGis(byLayer[11]);
+    const d2TorCig = spcCigRank(extractSpcCigFromArcGis(byLayer[10])) >= spcCigRank(d2Tor.inlineCig)
+      ? extractSpcCigFromArcGis(byLayer[10]) : d2Tor.inlineCig;
+    const d2Hail = extractSpcProbFromArcGis(byLayer[13]);
+    const d2HailCig = spcCigRank(extractSpcCigFromArcGis(byLayer[12])) >= spcCigRank(d2Hail.inlineCig)
+      ? extractSpcCigFromArcGis(byLayer[12]) : d2Hail.inlineCig;
+    const d2Wind = extractSpcProbFromArcGis(byLayer[15]);
+    const d2WindCig = spcCigRank(extractSpcCigFromArcGis(byLayer[14])) >= spcCigRank(d2Wind.inlineCig)
+      ? extractSpcCigFromArcGis(byLayer[14]) : d2Wind.inlineCig;
 
-  const d3Prob = extractSpcProbFromArcGis(byLayer[19]);
-  const d3Cig = spcCigRank(extractSpcCigFromArcGis(byLayer[18])) >= spcCigRank(d3Prob.inlineCig)
-    ? extractSpcCigFromArcGis(byLayer[18]) : d3Prob.inlineCig;
+    const d3Prob = extractSpcProbFromArcGis(byLayer[19]);
+    const d3Cig = spcCigRank(extractSpcCigFromArcGis(byLayer[18])) >= spcCigRank(d3Prob.inlineCig)
+      ? extractSpcCigFromArcGis(byLayer[18]) : d3Prob.inlineCig;
 
-  const out = {
-    day1Category: extractSpcCatFromArcGis(byLayer[1]),
-    day1TornadoProb: formatSpcProbWithCig(d1Tor.pct, d1TorCig),
-    day1TornadoCig: d1TorCig,
-    day1HailProb: formatSpcProbWithCig(d1Hail.pct, d1HailCig),
-    day1HailCig: d1HailCig,
-    day1WindProb: formatSpcProbWithCig(d1Wind.pct, d1WindCig),
-    day1WindCig: d1WindCig,
-    day2Category: extractSpcCatFromArcGis(byLayer[9]),
-    day2TornadoProb: formatSpcProbWithCig(d2Tor.pct, d2TorCig),
-    day2TornadoCig: d2TorCig,
-    day2HailProb: formatSpcProbWithCig(d2Hail.pct, d2HailCig),
-    day2HailCig: d2HailCig,
-    day2WindProb: formatSpcProbWithCig(d2Wind.pct, d2WindCig),
-    day2WindCig: d2WindCig,
-    day3Category: extractSpcCatFromArcGis(byLayer[17]),
-    day3Prob: formatSpcProbWithCig(d3Prob.pct, d3Cig),
-    day3Cig: d3Cig,
-    _meta: {
-      source: 'spc-mapserver-pip',
-      fetchedAtMs: Date.now(),
-      succeededCount,
-      totalLayers: SPC_PIP_LAYERS.length,
-      degraded: succeededCount === 0
+    const succeededCount = pipSucceededCount + (day1FallbackUsed ? 1 : 0);
+    const out = {
+      day1Category: extractSpcCatFromArcGis(byLayer[1]),
+      day1TornadoProb: formatSpcProbWithCig(d1Tor.pct, d1TorCig),
+      day1TornadoCig: d1TorCig,
+      day1HailProb: formatSpcProbWithCig(d1Hail.pct, d1HailCig),
+      day1HailCig: d1HailCig,
+      day1WindProb: formatSpcProbWithCig(d1Wind.pct, d1WindCig),
+      day1WindCig: d1WindCig,
+      day2Category: extractSpcCatFromArcGis(byLayer[9]),
+      day2TornadoProb: formatSpcProbWithCig(d2Tor.pct, d2TorCig),
+      day2TornadoCig: d2TorCig,
+      day2HailProb: formatSpcProbWithCig(d2Hail.pct, d2HailCig),
+      day2HailCig: d2HailCig,
+      day2WindProb: formatSpcProbWithCig(d2Wind.pct, d2WindCig),
+      day2WindCig: d2WindCig,
+      day3Category: extractSpcCatFromArcGis(byLayer[17]),
+      day3Prob: formatSpcProbWithCig(d3Prob.pct, d3Cig),
+      day3Cig: d3Cig,
+      _meta: {
+        source: day1FallbackUsed ? 'spc-mapserver-pip+day1-fallback' : 'spc-mapserver-pip',
+        fetchedAtMs: Date.now(),
+        succeededCount,
+        pipSucceededCount,
+        day1FallbackUsed,
+        totalLayers: SPC_PIP_LAYERS.length,
+        degraded: pipSucceededCount < SPC_PIP_LAYERS.length
+      }
+    };
+    // Prevent cache poisoning on partial/degraded upstream failures: cache only when all PIP layers succeed
+    if (pipSucceededCount === SPC_PIP_LAYERS.length) {
+      setCacheEntry(cacheKey, out, 15 * 60 * 1000, out._meta.fetchedAtMs);
     }
+    return out;
   };
-  if (succeededCount > 0) {
-    setCacheEntry(cacheKey, out, 15 * 60 * 1000, out._meta.fetchedAtMs);
-  }
-  return out;
+
+  return !force ? dedupeInFlight(cacheKey, executeLookup) : executeLookup();
 }
 
 async function fetchWpcWssiLayerWithStatus(layerId = 4, force = false, options = {}) {
@@ -2443,7 +2531,7 @@ async function fetchWpcWssiLayerWithStatus(layerId = 4, force = false, options =
   }
   const numId = Number(layerId);
   const safeId = Number.isFinite(numId) && numId >= 0 ? Math.trunc(numId) : 4;
-  const url = `${WPC_WSSI_BASE}/${safeId}/query?where=1%3D1&outFields=*&f=geojson`;
+  const url = `${WPC_WSSI_BASE}/${safeId}/query?where=1%3D1&outFields=impact,valid_time,issue_time,component&maxAllowableOffset=0.05&geometryPrecision=3&f=geojson`;
   try {
     const data = await ttlFetchJson(`wpc_wssi:${safeId}`, url, 15 * 60 * 1000, {
       timeoutMs: options.timeoutMs ?? 10000,
@@ -2523,54 +2611,57 @@ export async function fetchNwsAfd(cwa, force = false, options = {}) {
     fetchImpl: options.fetchImpl ?? null,
     signal: options.signal ?? null
   };
-  try {
-    const list = await fetchJson(
-      `${NWS_BASE}/products/types/AFD/locations/${encodeURIComponent(cwa)}`,
-      { Accept: 'application/ld+json' },
-      options.timeoutMs ?? 8000,
-      fetchOpts
-    );
-    const first = list?.['@graph']?.[0];
-    if (!first?.id) return null;
-    const detail = await fetchJson(
-      `${NWS_BASE}/products/${encodeURIComponent(first.id)}`,
-      { Accept: 'application/ld+json' },
-      options.timeoutMs ?? 9000,
-      fetchOpts
-    );
-    const fullText = (detail?.productText || '').trim();
-    if (!fullText) return null;
+  const runAfd = async () => {
+    try {
+      const list = await fetchJson(
+        `${NWS_BASE}/products/types/AFD/locations/${encodeURIComponent(cwa)}`,
+        { Accept: 'application/ld+json' },
+        options.timeoutMs ?? 8000,
+        fetchOpts
+      );
+      const first = list?.['@graph']?.[0];
+      if (!first?.id) return null;
+      const detail = await fetchJson(
+        `${NWS_BASE}/products/${encodeURIComponent(first.id)}`,
+        { Accept: 'application/ld+json' },
+        options.timeoutMs ?? 9000,
+        fetchOpts
+      );
+      const fullText = (detail?.productText || '').trim();
+      if (!fullText) return null;
 
-    // Extract Synopsis / Key Messages / Short Term excerpt
-    const lines = fullText.split('\n').map((l) => l.trim()).filter(Boolean);
-    const keyIdx = lines.findIndex((l) => l.includes('.KEY MESSAGES') || l.includes('.SYNOPSIS') || l.includes('.SHORT TERM'));
-    const excerptLines = keyIdx >= 0 ? lines.slice(keyIdx, keyIdx + 8) : lines.slice(0, 7);
-    const issuedMs = parseUtcTimestampMs(detail?.issuanceTime);
-    const issuedLabel = issuedMs != null ? formatCentralTime(issuedMs, timeZone) : 'Latest';
-    const rawOffice = detail?.issuingOffice || `NWS ${cwa}`;
-    const office = rawOffice.toUpperCase().startsWith('NWS') ? rawOffice : `NWS ${rawOffice}`;
-    const fetchedAtMs = Date.now();
+      // Extract Synopsis / Key Messages / Short Term excerpt
+      const lines = fullText.split('\n').map((l) => l.trim()).filter(Boolean);
+      const keyIdx = lines.findIndex((l) => l.includes('.KEY MESSAGES') || l.includes('.SYNOPSIS') || l.includes('.SHORT TERM'));
+      const excerptLines = keyIdx >= 0 ? lines.slice(keyIdx, keyIdx + 8) : lines.slice(0, 7);
+      const issuedMs = parseUtcTimestampMs(detail?.issuanceTime);
+      const issuedLabel = issuedMs != null ? formatCentralTime(issuedMs, timeZone) : 'Latest';
+      const rawOffice = detail?.issuingOffice || `NWS ${cwa}`;
+      const office = rawOffice.toUpperCase().startsWith('NWS') ? rawOffice : `NWS ${rawOffice}`;
+      const fetchedAtMs = Date.now();
 
-    const result = {
-      office,
-      issuedLabel,
-      issuedMs,
-      issuedUtc: issuedMs != null ? new Date(issuedMs).toISOString() : null,
-      issuedCentral: issuedLabel,
-      synopsisExcerpt: excerptLines.join('\n'),
-      fullText,
-      _meta: {
-        source: 'nws-afd',
-        fetchedAtMs,
-        fetchedAtUtc: new Date(fetchedAtMs).toISOString(),
-        fetchedAtCentral: formatCentralTime(fetchedAtMs, timeZone)
-      }
-    };
-    setCacheEntry(cacheKey, result, 10 * 60 * 1000, fetchedAtMs);
-    return result;
-  } catch {
-    return null;
-  }
+      const result = {
+        office,
+        issuedLabel,
+        issuedMs,
+        issuedUtc: issuedMs != null ? new Date(issuedMs).toISOString() : null,
+        issuedCentral: issuedLabel,
+        synopsisExcerpt: excerptLines.join('\n'),
+        fullText,
+        _meta: {
+          source: 'nws-afd',
+          fetchedAtMs,
+          fetchedAtUtc: new Date(fetchedAtMs).toISOString(),
+          fetchedAtCentral: formatCentralTime(fetchedAtMs, timeZone)
+        }
+      };
+      setCacheEntry(cacheKey, result, 10 * 60 * 1000, fetchedAtMs);
+      return result;
+    } catch {
+      return null;
+    }
+  };
+  return !force ? dedupeInFlight(cacheKey, runAfd) : runAfd();
 }
 
 function normalizeNwsWatchesToFeatureCollection(nwsFc) {
@@ -2601,11 +2692,50 @@ function normalizeNwsWatchesToFeatureCollection(nwsFc) {
   };
 }
 
+function normalizeNoaaMcdFeatureCollection(fc, nowMs = Date.now()) {
+  if (!isValidFeatureCollection(fc)) return { type: 'FeatureCollection', features: [] };
+  return {
+    ...fc,
+    features: fc.features.map((f) => {
+      const p = f?.properties || {};
+      const nameStr = String(p.name || p.NAME || '').trim();
+      const folderStr = String(p.folderpath || p.FOLDERPATH || '').trim();
+      const numMatch = `${nameStr} ${folderStr}`.match(/MD\s*#?(\d{1,5})/i);
+      const num = p.num ?? p.NUM ?? p.id ?? (numMatch ? numMatch[1] : '');
+      let expire = p.expire ?? p.utc_expire ?? null;
+      if (!expire && folderStr) {
+        const tillMatch = folderStr.match(/Active\s+Till\s+(\d{2})(\d{2})\s*UTC/i);
+        if (tillMatch) {
+          const hh = Number(tillMatch[1]);
+          const mm = Number(tillMatch[2]);
+          const d = new Date(nowMs);
+          d.setUTCHours(hh, mm, 0, 0);
+          if (d.getTime() < nowMs - 6 * 3600 * 1000) {
+            d.setUTCDate(d.getUTCDate() + 1);
+          }
+          expire = d.toISOString();
+        }
+      }
+      const concerning = String(p.concerning || p.CONCERNING || '').trim() || folderStr || nameStr;
+      return {
+        ...f,
+        properties: {
+          ...p,
+          num: String(num || ''),
+          concerning,
+          expire
+        }
+      };
+    })
+  };
+}
+
 async function fetchSpcMcdsWithFallback(force, sharedOpts) {
   try {
     return await ttlFetchJson('iem_mcd_v1', IEM_SPC_MCD_URL, 60000, { ...sharedOpts, timeoutMs: Math.min(sharedOpts.timeoutMs, 9000), force });
   } catch {
-    return ttlFetchJson('noaa_mcd_fb', NOAA_SPC_MCD_URL, 60000, { ...sharedOpts, timeoutMs: Math.min(sharedOpts.timeoutMs, 9000), force });
+    const raw = await ttlFetchJson('noaa_mcd_fb', NOAA_SPC_MCD_URL, 60000, { ...sharedOpts, timeoutMs: Math.min(sharedOpts.timeoutMs, 9000), force });
+    return normalizeNoaaMcdFeatureCollection(raw);
   }
 }
 
@@ -2747,6 +2877,78 @@ function attachFramesMeta(frames, meta) {
   return frames;
 }
 
+function parseIemRadarScans(res) {
+  const rawScans = Array.isArray(res?.scans) ? res.scans : [];
+  return rawScans
+    .map((sc) => ({ sc, tsMs: parseUtcTimestampMs(sc?.ts) }))
+    .filter((item) => item.tsMs != null)
+    .sort((a, b) => a.tsMs - b.tsMs)
+    .slice(-10);
+}
+
+function buildNoaaOpenGeoFallbackUrl(rawSite, prod) {
+  const lowerSite = String(rawSite || 'KGWX').trim().toLowerCase();
+  const baseQuery = 'SERVICE=WMS&VERSION=1.1.1&REQUEST=GetMap&STYLES=&FORMAT=image%2Fpng&TRANSPARENT=true&SRS=EPSG%3A3857&BBOX={bbox-epsg-3857}&WIDTH=256&HEIGHT=256';
+  if (prod === 'N0G') {
+    return `https://opengeo.ncep.noaa.gov/geoserver/${lowerSite}/wms?${baseQuery}&LAYERS=${lowerSite}_sr_bvel`;
+  }
+  if (prod === 'N0C') {
+    return `https://opengeo.ncep.noaa.gov/geoserver/${lowerSite}/wms?${baseQuery}&LAYERS=${lowerSite}_bdhc`;
+  }
+  if (prod === 'EET') {
+    return `https://opengeo.ncep.noaa.gov/geoserver/conus/conus_neet_v18/ows?${baseQuery}&LAYERS=conus_neet_v18`;
+  }
+  return null;
+}
+
+function formatIemRidgeFrames(parsedScans, { rawSite, site3, prod, displayProd, nowMs, timeZone, isFallback = false, fallbackProduct = null }) {
+  const frames = parsedScans.map(({ tsMs }, idx) => {
+    const d = new Date(tsMs);
+    const ridgeTs = formatUtcCompact12(tsMs);
+    const isLast = idx === parsedScans.length - 1;
+    const ageMs = Math.max(0, nowMs - tsMs);
+    const ageMinutes = Number((ageMs / 60000).toFixed(1));
+    const isStale = ageMs > STALE_THRESHOLD_MS;
+    const timeCentral = formatCentralTime(tsMs, timeZone);
+    const suffixTag = isLast ? (isStale ? ' (Stale)' : ' (Latest)') : '';
+    return {
+      id: `ridge_${site3}_${displayProd}_${ridgeTs}`,
+      tileUrl: `${IEM_BASE}/cache/tile.py/1.0.0/ridge::${site3}-${displayProd}-${ridgeTs}/{z}/{x}/{y}.png`,
+      timestamp: d,
+      timestampMs: tsMs,
+      timestampUtc: d.toISOString(),
+      timeCentral,
+      ageMinutes,
+      isStale,
+      isFallback,
+      fallbackProduct,
+      label: `${rawSite} ${displayProd} · ${timeCentral}${suffixTag}`,
+      feedLabel: isFallback ? `IEM RIDGE ${rawSite} (${displayProd} Fallback)` : `IEM RIDGE ${rawSite}`
+    };
+  });
+
+  const latestFrameMs = frames[frames.length - 1].timestampMs;
+  const latestAgeMs = Math.max(0, nowMs - latestFrameMs);
+  return attachFramesMeta(frames, {
+    source: `iem-ridge-${site3}`,
+    productCode: prod,
+    activeProductCode: displayProd,
+    siteId: rawSite,
+    fetchedAtMs: nowMs,
+    fetchedAtUtc: new Date(nowMs).toISOString(),
+    fetchedAtCentral: formatCentralTime(nowMs, timeZone),
+    latestFrameMs,
+    latestFrameUtc: new Date(latestFrameMs).toISOString(),
+    latestFrameCentral: formatCentralTime(latestFrameMs, timeZone),
+    ageMs: latestAgeMs,
+    ageMinutes: Number((latestAgeMs / 60000).toFixed(1)),
+    isStale: latestAgeMs > STALE_THRESHOLD_MS,
+    fallback: isFallback,
+    fallbackProduct,
+    error: isFallback ? `${prod} unavailable on IEM; using ${displayProd}` : null
+  });
+}
+
 export async function buildRadarFrames(productCode = 'CONUS_MOSAIC', siteId = 'KGWX', options = {}) {
   const prod = productCode || 'CONUS_MOSAIC';
   const timeZone = options.timeZone || DEFAULT_TIME_ZONE;
@@ -2800,6 +3002,12 @@ export async function buildRadarFrames(productCode = 'CONUS_MOSAIC', siteId = 'K
   const site3 = rawSite.length === 4 ? rawSite.slice(1) : rawSite;
   const startIso = new Date(nowMs - 75 * 60000).toISOString().slice(0, 16) + 'Z';
   const endIso = now.toISOString().slice(0, 16) + 'Z';
+  const radarFetchOpts = {
+    maxRetries: options.maxRetries ?? DEFAULT_MAX_RETRIES,
+    retryBaseDelayMs: options.retryBaseDelayMs ?? DEFAULT_RETRY_BASE_MS,
+    fetchImpl: options.fetchImpl ?? null,
+    signal: options.signal ?? null
+  };
 
   let fallbackError = null;
   try {
@@ -2807,88 +3015,80 @@ export async function buildRadarFrames(productCode = 'CONUS_MOSAIC', siteId = 'K
       `${IEM_BASE}/json/radar.py?operation=list&radar=${encodeURIComponent(site3)}&product=${encodeURIComponent(prod)}&start=${encodeURIComponent(startIso)}&end=${encodeURIComponent(endIso)}`,
       {},
       options.timeoutMs ?? 8000,
-      {
-        maxRetries: options.maxRetries ?? DEFAULT_MAX_RETRIES,
-        retryBaseDelayMs: options.retryBaseDelayMs ?? DEFAULT_RETRY_BASE_MS,
-        fetchImpl: options.fetchImpl ?? null,
-        signal: options.signal ?? null
-      }
+      radarFetchOpts
     );
-    const rawScans = Array.isArray(res?.scans) ? res.scans : [];
-    const parsedScans = rawScans
-      .map((sc) => ({ sc, tsMs: parseUtcTimestampMs(sc?.ts) }))
-      .filter((item) => item.tsMs != null)
-      .sort((a, b) => a.tsMs - b.tsMs)
-      .slice(-10);
-
+    const parsedScans = parseIemRadarScans(res);
     if (parsedScans.length > 0) {
-      const frames = parsedScans.map(({ tsMs }, idx) => {
-        const d = new Date(tsMs);
-        const ridgeTs = formatUtcCompact12(tsMs);
-        const isLast = idx === parsedScans.length - 1;
-        const ageMs = Math.max(0, nowMs - tsMs);
-        const ageMinutes = Number((ageMs / 60000).toFixed(1));
-        const isStale = ageMs > STALE_THRESHOLD_MS;
-        const timeCentral = formatCentralTime(tsMs, timeZone);
-        const suffixTag = isLast ? (isStale ? ' (Stale)' : ' (Latest)') : '';
-        return {
-          id: `ridge_${site3}_${prod}_${ridgeTs}`,
-          tileUrl: `${IEM_BASE}/cache/tile.py/1.0.0/ridge::${site3}-${prod}-${ridgeTs}/{z}/{x}/{y}.png`,
-          timestamp: d,
-          timestampMs: tsMs,
-          timestampUtc: d.toISOString(),
-          timeCentral,
-          ageMinutes,
-          isStale,
-          isFallback: false,
-          label: `${rawSite} ${prod} · ${timeCentral}${suffixTag}`,
-          feedLabel: `IEM RIDGE ${rawSite}`
-        };
-      });
-
-      const latestFrameMs = frames[frames.length - 1].timestampMs;
-      const latestAgeMs = Math.max(0, nowMs - latestFrameMs);
-      return attachFramesMeta(frames, {
-        source: `iem-ridge-${site3}`,
-        productCode: prod,
-        siteId: rawSite,
-        fetchedAtMs: nowMs,
-        fetchedAtUtc: now.toISOString(),
-        fetchedAtCentral: formatCentralTime(nowMs, timeZone),
-        latestFrameMs,
-        latestFrameUtc: new Date(latestFrameMs).toISOString(),
-        latestFrameCentral: formatCentralTime(latestFrameMs, timeZone),
-        ageMs: latestAgeMs,
-        ageMinutes: Number((latestAgeMs / 60000).toFixed(1)),
-        isStale: latestAgeMs > STALE_THRESHOLD_MS,
-        fallback: false,
-        error: null
-      });
+      return formatIemRidgeFrames(parsedScans, { rawSite, site3, prod, displayProd: prod, nowMs, timeZone });
     }
     fallbackError = 'No valid NEXRAD scans returned';
   } catch (err) {
     fallbackError = err?.message || 'Radar scan list unavailable';
   }
 
-  const timeCentral = formatCentralTime(nowMs, timeZone);
-  const fallbackFrames = [
-    {
-      id: `ridge_${site3}_${prod}_0`,
-      tileUrl: `${IEM_BASE}/c/tile.py/1.0.0/ridge::${site3}-${prod}-0/{z}/{x}/{y}.png`,
-      timestamp: now,
-      timestampMs: nowMs,
-      timestampUtc: now.toISOString(),
-      timeCentral,
-      ageMinutes: 0,
-      isStale: false,
-      isFallback: true,
-      label: `${rawSite} ${prod} · LIVE (${timeCentral})`,
-      feedLabel: `IEM RIDGE ${rawSite} (Fallback)`
+  // When upstream IEM responded cleanly with 0 scans for N0G, try N0S (Storm-Relative Velocity) on IEM first
+  if (fallbackError === 'No valid NEXRAD scans returned' && prod === 'N0G') {
+    try {
+      const nosRes = await fetchJson(
+        `${IEM_BASE}/json/radar.py?operation=list&radar=${encodeURIComponent(site3)}&product=N0S&start=${encodeURIComponent(startIso)}&end=${encodeURIComponent(endIso)}`,
+        {},
+        options.timeoutMs ?? 8000,
+        radarFetchOpts
+      );
+      const nosScans = parseIemRadarScans(nosRes);
+      if (nosScans.length > 0) {
+        return formatIemRidgeFrames(nosScans, {
+          rawSite,
+          site3,
+          prod,
+          displayProd: 'N0S',
+          nowMs,
+          timeZone,
+          isFallback: true,
+          fallbackProduct: 'N0S'
+        });
+      }
+    } catch {
+      // Fall through to NOAA OpenGeo WMS / static fallback
     }
+  }
+
+  const timeCentral = formatCentralTime(nowMs, timeZone);
+  const openGeoUrl = (fallbackError === 'No valid NEXRAD scans returned')
+    ? buildNoaaOpenGeoFallbackUrl(rawSite, prod)
+    : null;
+  const fallbackFrames = [
+    openGeoUrl
+      ? {
+          id: `opengeo_${site3}_${prod}_wms`,
+          tileUrl: openGeoUrl,
+          timestamp: now,
+          timestampMs: nowMs,
+          timestampUtc: now.toISOString(),
+          timeCentral,
+          ageMinutes: 0,
+          isStale: false,
+          isFallback: true,
+          label: `${rawSite} ${prod} · WMS Fallback (${timeCentral})`,
+          feedLabel: 'NOAA OpenGeo WMS (Fallback)'
+        }
+      : {
+          id: `ridge_${site3}_${prod}_0`,
+          tileUrl: `${IEM_BASE}/c/tile.py/1.0.0/ridge::${site3}-${prod}-0/{z}/{x}/{y}.png`,
+          timestamp: now,
+          timestampMs: nowMs,
+          timestampUtc: now.toISOString(),
+          timeCentral,
+          ageMinutes: 0,
+          isStale: false,
+          isFallback: true,
+          label: `${rawSite} ${prod} · Fallback (${timeCentral})`,
+          feedLabel: `IEM RIDGE ${rawSite} (Fallback)`
+        }
   ];
 
   return attachFramesMeta(fallbackFrames, {
-    source: `iem-ridge-${site3}`,
+    source: openGeoUrl ? `noaa-opengeo-${site3}` : `iem-ridge-${site3}`,
     productCode: prod,
     siteId: rawSite,
     fetchedAtMs: nowMs,

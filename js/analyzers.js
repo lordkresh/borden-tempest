@@ -1490,15 +1490,15 @@ export function classifyConvectiveMode({
   if (
     peakStp12h >= 1.0 ||
     peakScp12h >= 4.0 ||
-    (peakCape12h >= 500 && peakBulkShearKt >= 40 && peakSrh0to1_12h >= 150) ||
+    (peakCape12h > 500 && peakBulkShearKt >= 40 && peakSrh0to1_12h >= 150) ||
     spcTorPct >= 10
   ) {
     return { mode: 'DISCRETE_SUPERCELL', label: CONVECTIVE_MODE_LABELS.DISCRETE_SUPERCELL };
   }
-  if (peakCape12h >= 100 && peakCape12h <= 750 && peakLowLevelShearKt >= 25 && peakBulkShearKt >= 35 && effDewF >= 58) {
+  if (peakCape12h >= 100 && peakCape12h <= 500 && peakLowLevelShearKt >= 25 && peakBulkShearKt >= 35 && effDewF >= 58) {
     return { mode: 'HSLC_QLCS', label: CONVECTIVE_MODE_LABELS.HSLC_QLCS };
   }
-  if (peakScp12h >= 2.0 || peakShip12h >= 1.0 || (peakCape12h >= 500 && peakBulkShearKt >= 35)) {
+  if (peakScp12h >= 2.0 || peakShip12h >= 1.0 || (peakCape12h > 500 && peakBulkShearKt >= 35)) {
     return { mode: 'SUPERCELL_MIXED', label: CONVECTIVE_MODE_LABELS.SUPERCELL_MIXED };
   }
   if (peakCape12h >= 250 && (peakShear0to3KmKt >= 30 || peakDcape12h >= 750)) {
@@ -1520,19 +1520,33 @@ export function filterMcdsForLocation(mcdGeoJson, userLat, userLon, nowMs = Date
   for (const f of mcdGeoJson?.features || []) {
     if (!f || !f.geometry) continue;
     const p = f.properties || {};
-    const expMs = parseUtcTimestampMs(p.expire ?? p.utc_expire ?? p.expired);
+    const folderStr = String(p.folderpath || p.FOLDERPATH || '').trim();
+    const nameStr = String(p.name || p.NAME || '').trim();
+    let expMs = parseUtcTimestampMs(p.expire ?? p.utc_expire ?? p.expired);
+    if (expMs == null && folderStr) {
+      const tillMatch = folderStr.match(/Active\s+Till\s+(\d{2})(\d{2})\s*UTC/i);
+      if (tillMatch) {
+        const d = new Date(refMs);
+        d.setUTCHours(Number(tillMatch[1]), Number(tillMatch[2]), 0, 0);
+        if (d.getTime() < refMs - 6 * 3600 * 1000) d.setUTCDate(d.getUTCDate() + 1);
+        expMs = d.getTime();
+      }
+    }
     if (expMs != null && expMs <= refMs) continue;
 
-    const concerning = String(p.concerning || p.CONCERNING || '').trim();
+    const concerning = String(p.concerning || p.CONCERNING || '').trim() || folderStr || nameStr;
     const isWinterOnly =
       /\b(SNOW|SLEET|ICE|FREEZING|BLIZZARD|WINTER)\b/i.test(concerning) &&
       !/\b(TORNADO|SEVERE|THUNDERSTORM|SUPERCELL|HAIL|DAMAGING\s+WIND|MCS|SQUALL)\b/i.test(concerning);
     const mdType = isWinterOnly ? 'WINTER' : 'CONVECTIVE';
-    const num = p.num ?? p.NUM ?? p.id ?? '';
+    const numMatch = `${nameStr} ${folderStr}`.match(/MD\s*#?(\d{1,5})/i);
+    const num = p.num ?? p.NUM ?? p.id ?? (numMatch ? numMatch[1] : '');
+    const isWatchUnlikely = /\bWATCH\s+(?:IS\s+)?UNLIKELY\b/i.test(concerning);
     const item = {
       num: String(num || ''),
       concerning: concerning || (mdType === 'WINTER' ? 'Winter Mesoscale Discussion' : 'Convective Mesoscale Discussion'),
       watchConfidence: p.watch_confidence ?? p.prob_watch ?? p.watch_prob ?? null,
+      isWatchUnlikely,
       mdType,
       issue: p.issue ?? p.utc_issue ?? p.valid ?? null,
       expire: p.expire ?? p.utc_expire ?? null,
@@ -1653,52 +1667,59 @@ export function analyzeEnvironment(openMeteo, current = {}, mcdCount = 0, option
   const gustUnit = hourlyUnits.wind_gusts_10m || hourlyUnits.wind_gusts_10m_ncep_hrrr_conus || windUnit;
   const tempUnit = hourlyUnits.temperature_2m || hourlyUnits.temperature_2m_ncep_hrrr_conus || '°F';
   const upperTempUnit = hourlyUnits.temperature_700hPa || hourlyUnits.temperature_700hPa_ncep_hrrr_conus || hourlyUnits.temperature_500hPa || tempUnit;
-  const offsetSec = openMeteo?.utc_offset_seconds ?? 0;
-  const offsetOpts = Number.isFinite(offsetSec) && offsetSec !== 0 ? { utcOffsetSeconds: offsetSec } : {};
-  const idx = findCurrentHourIndex(hourly, nowMs, offsetSec);
+  const offsetSec = Number.isFinite(openMeteo?.utc_offset_seconds) ? openMeteo.utc_offset_seconds : 0;
+  const offsetOpts = offsetSec !== 0 ? { utcOffsetSeconds: offsetSec } : {};
+  const totalSlots = Array.isArray(hourly.time) ? hourly.time.length : 0;
+  const rawIdx = findCurrentHourIndex(hourly, nowMs, offsetSec);
+  const idx = totalSlots > 0 && Number.isFinite(rawIdx) ? Math.max(0, Math.min(totalSlots - 1, Math.trunc(rawIdx))) : 0;
+  const idxTimeMs = totalSlots > 0 ? parseUtcTimestampMs(hourly.time?.[idx], offsetOpts) : null;
+  const isStaleHourlyIndex = idxTimeMs != null && Math.abs(nowMs - idxTimeMs) > 6 * 3600000;
 
   const calcAt = (i, relHr = 0) => {
+    const safeIdx = totalSlots > 0 ? Math.max(0, Math.min(totalSlots - 1, i)) : 0;
     const consSlot = consensus?.hourly?.[relHr] || null;
-    const cape = Math.max(0, getVal('cape', i) ?? 0);
-    const cin = getVal('convective_inhibition', i) ?? 0;
-    const liftedIndex = getVal('lifted_index', i);
-    const tempF = consSlot?.tempF ?? getVal('temperature_2m', i, convertTempToF, tempUnit) ?? toFiniteNumber(safeCurrent.tempF) ?? 65;
-    const dewF = consSlot?.dewpointF ?? getVal('dew_point_2m', i, convertTempToF, tempUnit) ?? toFiniteNumber(safeCurrent.dewpointF) ?? 50;
-    const sfcPressureHpa = getVal('surface_pressure', i, convertPressureToHpa, 'hPa')
-      ?? getVal('pressure_msl', i, convertPressureToHpa, 'hPa')
+    const rawCape = getVal('cape', safeIdx);
+    const cape = Number.isFinite(rawCape) ? Math.max(0, rawCape) : 0;
+    const rawCin = getVal('convective_inhibition', safeIdx);
+    const cin = Number.isFinite(rawCin) ? rawCin : 0;
+    const liftedIndex = getVal('lifted_index', safeIdx);
+    const tempF = consSlot?.tempF ?? getVal('temperature_2m', safeIdx, convertTempToF, tempUnit) ?? toFiniteNumber(safeCurrent.tempF) ?? 65;
+    const dewF = consSlot?.dewpointF ?? getVal('dew_point_2m', safeIdx, convertTempToF, tempUnit) ?? toFiniteNumber(safeCurrent.dewpointF) ?? 50;
+    const sfcPressureHpa = getVal('surface_pressure', safeIdx, convertPressureToHpa, 'hPa')
+      ?? getVal('pressure_msl', safeIdx, convertPressureToHpa, 'hPa')
       ?? toFiniteNumber(safeCurrent.pressureHpa)
       ?? 1005;
 
     const w10 = Math.max(0,
       (consSlot?.windMph != null ? mphToKt(consSlot.windMph) : null)
-      ?? getVal('wind_speed_10m', i, convertWindToKt, windUnit)
+      ?? getVal('wind_speed_10m', safeIdx, convertWindToKt, windUnit)
       ?? mphToKt(toFiniteNumber(safeCurrent.windMph) ?? 0)
       ?? 0
     );
-    const d10 = getVal('wind_direction_10m', i) ?? toFiniteNumber(safeCurrent.windDirDeg) ?? 0;
+    const d10 = getVal('wind_direction_10m', safeIdx) ?? toFiniteNumber(safeCurrent.windDirDeg) ?? 0;
     const gustMph = Math.max(
       0,
-      consSlot?.gustMph ?? getVal('wind_gusts_10m', i, convertWindToMph, gustUnit) ?? toFiniteNumber(safeCurrent.gustMph) ?? ktToMph(w10) ?? 0
+      consSlot?.gustMph ?? getVal('wind_gusts_10m', safeIdx, convertWindToMph, gustUnit) ?? toFiniteNumber(safeCurrent.gustMph) ?? ktToMph(w10) ?? 0
     );
 
-    const w850 = Math.max(0, getVal('wind_speed_850hPa', i, convertWindToKt, windUnit) ?? w10);
-    const d850 = getVal('wind_direction_850hPa', i) ?? d10;
+    const w850 = Math.max(0, getVal('wind_speed_850hPa', safeIdx, convertWindToKt, windUnit) ?? w10);
+    const d850 = getVal('wind_direction_850hPa', safeIdx) ?? d10;
 
-    const w500 = Math.max(0, getVal('wind_speed_500hPa', i, convertWindToKt, windUnit) ?? w850);
-    const d500 = getVal('wind_direction_500hPa', i) ?? d850;
+    const w500 = Math.max(0, getVal('wind_speed_500hPa', safeIdx, convertWindToKt, windUnit) ?? w850);
+    const d500 = getVal('wind_direction_500hPa', safeIdx) ?? d850;
 
     const [u0, v0] = windComponentsKt(w10, d10);
     const [u850, v850] = windComponentsKt(w850, d850);
     const [u500, v500] = windComponentsKt(w500, d500);
 
-    const w925Val = getVal('wind_speed_925hPa', i, convertWindToKt, windUnit);
-    const d925Val = getVal('wind_direction_925hPa', i);
+    const w925Val = getVal('wind_speed_925hPa', safeIdx, convertWindToKt, windUnit);
+    const d925Val = getVal('wind_direction_925hPa', safeIdx);
     const [u925, v925] = (w925Val != null && d925Val != null)
       ? windComponentsKt(Math.max(0, w925Val), d925Val)
       : [(u0 + u850) * 0.5, (v0 + v850) * 0.5];
 
-    const w700Val = getVal('wind_speed_700hPa', i, convertWindToKt, windUnit);
-    const d700Val = getVal('wind_direction_700hPa', i);
+    const w700Val = getVal('wind_speed_700hPa', safeIdx, convertWindToKt, windUnit);
+    const d700Val = getVal('wind_direction_700hPa', safeIdx);
     const [u700, v700] = (w700Val != null && d700Val != null)
       ? windComponentsKt(Math.max(0, w700Val), d700Val)
       : [(u850 + u500) * 0.5, (v850 + v500) * 0.5];
@@ -1711,23 +1732,27 @@ export function analyzeEnvironment(openMeteo, current = {}, mcdCount = 0, option
       { label: '500', heightKm: 5.8, uKt: u500, vKt: v500 }
     ];
 
-    const lowShearKt = vectorShearKt(w10, d10, w850, d850);
-    const shear0to3KmKt = Math.hypot(u700 - u0, v700 - v0);
-    const deepShearKt = vectorShearKt(w10, d10, w500, d500);
+    const rawLowShear = vectorShearKt(w10, d10, w850, d850);
+    const lowShearKt = Number.isFinite(rawLowShear) ? rawLowShear : 0;
+    const rawShear03 = Math.hypot(u700 - u0, v700 - v0);
+    const shear0to3KmKt = Number.isFinite(rawShear03) ? rawShear03 : 0;
+    const rawDeepShear = vectorShearKt(w10, d10, w500, d500);
+    const deepShearKt = Number.isFinite(rawDeepShear) ? rawDeepShear : 0;
     const rawVeer = angularDiffDeg(d10, d850);
     const veer850 = Number.isFinite(rawVeer) ? rawVeer : 0;
 
-    // Bunkers Right-Mover Storm Motion (m/s) — guard zero/near-zero shear cleanly
+    // Bunkers Right-Mover Storm Motion (m/s) — guard zero/near-zero shear & NaN/Infinity cleanly
     const meanU = ((u0 + u925 + u850 + u700 + u500) / 5) * KT_TO_MS;
     const meanV = ((v0 + v925 + v850 + v700 + v500) / 5) * KT_TO_MS;
     const shearU = (u500 - u0) * KT_TO_MS;
     const shearV = (v500 - v0) * KT_TO_MS;
     const rawShearMag = Math.hypot(shearU, shearV);
-    const devScale = rawShearMag >= 0.1 ? 7.5 : 0;
-    const shearDenom = rawShearMag >= 0.1 ? rawShearMag : 1;
-    const cx = meanU + devScale * (shearV / shearDenom);
-    const cy = meanV + devScale * (-shearU / shearDenom);
-    const bunkersSpeedKt = Math.hypot(cx, cy) / KT_TO_MS;
+    const devScale = Number.isFinite(rawShearMag) && rawShearMag >= 0.1 ? 7.5 : 0;
+    const shearDenom = Number.isFinite(rawShearMag) && rawShearMag >= 0.1 ? rawShearMag : 1;
+    const cx = Number.isFinite(meanU) ? (meanU + devScale * (shearV / shearDenom)) : 0;
+    const cy = Number.isFinite(meanV) ? (meanV + devScale * (-shearU / shearDenom)) : 0;
+    const rawBunkersSpeed = Math.hypot(cx, cy) / KT_TO_MS;
+    const bunkersSpeedKt = Number.isFinite(rawBunkersSpeed) ? rawBunkersSpeed : 0;
     const bunkersHeadingDeg = bunkersSpeedKt > 0.01
       ? (((Math.atan2(cx, cy) * 180) / Math.PI) % 360 + 360) % 360
       : 0;
@@ -1735,17 +1760,19 @@ export function analyzeEnvironment(openMeteo, current = {}, mcdCount = 0, option
     // 1.0 km interpolated wind vector & exact Davies-Jones SRH
     const u1km = (u925 + (u850 - u925) * (0.25 / 0.75)) * KT_TO_MS;
     const v1km = (v925 + (v850 - v925) * (0.25 / 0.75)) * KT_TO_MS;
-    const srh0to1 = Math.max(0, integrateSrh([
+    const rawSrh01 = integrateSrh([
       [u0 * KT_TO_MS, v0 * KT_TO_MS],
       [u925 * KT_TO_MS, v925 * KT_TO_MS],
       [u1km, v1km]
-    ], cx, cy));
-    const srh0to3 = Math.max(0, integrateSrh([
+    ], cx, cy);
+    const srh0to1 = Number.isFinite(rawSrh01) ? Math.max(0, rawSrh01) : 0;
+    const rawSrh03 = integrateSrh([
       [u0 * KT_TO_MS, v0 * KT_TO_MS],
       [u925 * KT_TO_MS, v925 * KT_TO_MS],
       [u850 * KT_TO_MS, v850 * KT_TO_MS],
       [u700 * KT_TO_MS, v700 * KT_TO_MS]
-    ], cx, cy));
+    ], cx, cy);
+    const srh0to3 = Number.isFinite(rawSrh03) ? Math.max(0, rawSrh03) : 0;
 
     // Espy LCL height (m), surface mixing ratio (g/kg), & 700-500 hPa lapse rate (°C/km)
     const tempC = fToC(tempF) ?? 18.3;
@@ -1754,10 +1781,10 @@ export function analyzeEnvironment(openMeteo, current = {}, mcdCount = 0, option
     const lclMeters = Math.max(50, Math.min(5000, Math.round(125 * dewDepC)));
     const mixingRatioGkg = computeMixingRatioGkg(dewC, sfcPressureHpa);
 
-    const t700F = getVal('temperature_700hPa', i, convertTempToF, upperTempUnit);
-    const t500F = getVal('temperature_500hPa', i, convertTempToF, upperTempUnit);
-    const h700 = getVal('geopotential_height_700hPa', i);
-    const h500 = getVal('geopotential_height_500hPa', i);
+    const t700F = getVal('temperature_700hPa', safeIdx, convertTempToF, upperTempUnit);
+    const t500F = getVal('temperature_500hPa', safeIdx, convertTempToF, upperTempUnit);
+    const h700 = getVal('geopotential_height_700hPa', safeIdx);
+    const h500 = getVal('geopotential_height_500hPa', safeIdx);
     const t500C = t500F != null ? fToC(t500F) : null;
     let lapseRate700to500 = 5.8;
     if (t700F != null && t500C != null && h700 != null && h500 != null && (h500 - h700) > 500) {
@@ -1775,24 +1802,33 @@ export function analyzeEnvironment(openMeteo, current = {}, mcdCount = 0, option
     const scpShearTerm = bulkShearMs < 10 ? 0 : Math.min(1.0, bulkShearMs / 20);
     const cinAbs = Math.abs(cin);
     const cinTerm = cinAbs >= 200 ? 0 : cinAbs <= 50 ? 1 : (200 - cinAbs) / 150;
-    const stp = Math.round(Math.min(12, Math.max(0, (cape / 1500) * lclTerm * (srh0to1 / 150) * stpShearTerm * cinTerm)) * 10) / 10;
-    const scp = Math.round(Math.min(25, Math.max(0, (cape / 1000) * (srh0to3 / 50) * scpShearTerm)) * 10) / 10;
-    const ehi0to1Km = Math.round(Math.min(10.0, Math.max(0, (cape * srh0to1) / 160000)) * 10) / 10;
-    const ehi0to3Km = Math.round(Math.min(15.0, Math.max(0, (cape * srh0to3) / 160000)) * 10) / 10;
+    const rawStp = (cape / 1500) * lclTerm * (srh0to1 / 150) * stpShearTerm * cinTerm;
+    const stp = Number.isFinite(rawStp) ? Math.round(Math.min(12, Math.max(0, rawStp)) * 10) / 10 : 0;
+    const rawScp = (cape / 1000) * (srh0to3 / 50) * scpShearTerm;
+    const scp = Number.isFinite(rawScp) ? Math.round(Math.min(25, Math.max(0, rawScp)) * 10) / 10 : 0;
+    const rawEhi01 = (cape * srh0to1) / 160000;
+    const ehi0to1Km = Number.isFinite(rawEhi01) ? Math.round(Math.min(10.0, Math.max(0, rawEhi01)) * 10) / 10 : 0;
+    const rawEhi03 = (cape * srh0to3) / 160000;
+    const ehi0to3Km = Number.isFinite(rawEhi03) ? Math.round(Math.min(15.0, Math.max(0, rawEhi03)) * 10) / 10 : 0;
     const ship = computeSpcShip({
       cape,
-      mixingRatioGkg,
+      mixingRatioGkg: Number.isFinite(mixingRatioGkg) ? mixingRatioGkg : 0,
       lapseRate700to500,
       temp500C: t500C ?? -10,
       bulkShear0to6Ms: bulkShearMs
     });
 
     // Evaporative / Downburst Wind Index (DCAPE proxy in J/kg)
-    const dcapeProxy = cape >= 200
-      ? Math.round(Math.max(0, Math.min(1800, dewDepC * 45 + Math.max(0, lapseRate700to500 - 5.5) * 220 + Math.min(500, cape * 0.25))))
+    const rawDcape = dewDepC * 45 + Math.max(0, lapseRate700to500 - 5.5) * 220 + Math.min(500, cape * 0.25);
+    const dcapeProxy = cape >= 200 && Number.isFinite(rawDcape)
+      ? Math.round(Math.max(0, Math.min(1800, rawDcape)))
       : 0;
 
-    const slotMs = parseUtcTimestampMs(hourly.time?.[i], offsetOpts) ?? (nowMs + Math.max(0, relHr) * 3600000);
+    // Co-located HSLC & >500 J/kg High-Shear Supercell flags (prevent cross-hour shear/CAPE stitching)
+    const isSlotHslc = cape >= 100 && cape <= 500 && lowShearKt >= 25 && deepShearKt >= 35 && dewF >= 58;
+    const isSlotHighShearSupercell = (cape > 500 && deepShearKt >= 35 && lowShearKt >= 20 && dewF >= 58) || scp >= 3.0 || stp >= 1.0;
+
+    const slotMs = parseUtcTimestampMs(hourly.time?.[safeIdx], offsetOpts) ?? (nowMs + Math.max(0, relHr) * 3600000);
     const compositeRank = stp * 3.0 + scp * 0.65 + ship * 1.6 + ehi0to1Km * 1.2 + (cape >= 200 ? (shear0to3KmKt >= 35 ? 1.2 : 0) : 0);
 
     return {
@@ -1800,6 +1836,7 @@ export function analyzeEnvironment(openMeteo, current = {}, mcdCount = 0, option
       cape, cin, liftedIndex, dewF, lowShearKt, shear0to3KmKt, deepShearKt, veer850, gustMph,
       srh0to1, srh0to3, lclMeters, lapseRate700to500, temp500C: t500C, mixingRatioGkg,
       stp, scp, ship, ehi0to1Km, ehi0to3Km, dcapeProxy, compositeRank,
+      isSlotHslc, isSlotHighShearSupercell,
       thunderProbPct: consSlot?.thunderProbPct ?? 0,
       bunkersHeadingDeg, bunkersSpeedKt, hodographPoints
     };
@@ -1807,31 +1844,33 @@ export function analyzeEnvironment(openMeteo, current = {}, mcdCount = 0, option
 
   const nowSample = calcAt(idx, 0);
   const window12 = [];
-  const totalSlots = Array.isArray(hourly.time) ? hourly.time.length : 0;
   for (let i = idx; i < Math.min(idx + 12, totalSlots); i++) {
     window12.push(calcAt(i, i - idx));
   }
   const samples = window12.length ? window12 : [nowSample];
+  const convectiveSamples = samples.filter((s) => s.cape >= 100);
+  const convSource = convectiveSamples.length > 0 ? convectiveSamples : samples;
 
   const peakCape12h = Math.max(...samples.map((s) => s.cape));
-  const peakLowLevelShearKt = Math.round(Math.max(...samples.map((s) => s.lowShearKt)));
-  const peakShear0to3KmKt = Math.round(Math.max(...samples.map((s) => s.shear0to3KmKt)));
-  const peakBulkShearKt = Math.round(Math.max(...samples.map((s) => s.deepShearKt)));
-  const peakStp12h = Number(Math.max(...samples.map((s) => s.stp)).toFixed(1));
-  const peakScp12h = Number(Math.max(...samples.map((s) => s.scp)).toFixed(1));
-  const peakShip12h = Number(Math.max(...samples.map((s) => s.ship)).toFixed(1));
-  const peakEhi0to1_12h = Number(Math.max(...samples.map((s) => s.ehi0to1Km)).toFixed(1));
-  const peakEhi0to3_12h = Number(Math.max(...samples.map((s) => s.ehi0to3Km)).toFixed(1));
-  const peakSrh0to1_12h = Math.round(Math.max(...samples.map((s) => s.srh0to1)));
-  const peakSrh0to3_12h = Math.round(Math.max(...samples.map((s) => s.srh0to3)));
-  const peakDcape12h = Math.round(Math.max(...samples.map((s) => s.dcapeProxy)));
-  const peakWindGust12hMph = Math.round(Math.max(...samples.map((s) => s.gustMph)));
-  const peakLapse12h = Number(Math.max(...samples.map((s) => s.lapseRate700to500)).toFixed(1));
-  const peakDew12h = Math.round(Math.max(...samples.map((s) => s.dewF)));
+  const peakLowLevelShearKt = Math.round(Math.max(...convSource.map((s) => s.lowShearKt)));
+  const peakShear0to3KmKt = Math.round(Math.max(...convSource.map((s) => s.shear0to3KmKt)));
+  const peakBulkShearKt = Math.round(Math.max(...convSource.map((s) => s.deepShearKt)));
+  const peakStp12h = Number(Math.max(...convSource.map((s) => s.stp)).toFixed(1));
+  const peakScp12h = Number(Math.max(...convSource.map((s) => s.scp)).toFixed(1));
+  const peakShip12h = Number(Math.max(...convSource.map((s) => s.ship)).toFixed(1));
+  const peakEhi0to1_12h = Number(Math.max(...convSource.map((s) => s.ehi0to1Km)).toFixed(1));
+  const peakEhi0to3_12h = Number(Math.max(...convSource.map((s) => s.ehi0to3Km)).toFixed(1));
+  const peakSrh0to1_12h = Math.round(Math.max(...convSource.map((s) => s.srh0to1)));
+  const peakSrh0to3_12h = Math.round(Math.max(...convSource.map((s) => s.srh0to3)));
+  const peakDcape12h = Math.round(Math.max(...convSource.map((s) => s.dcapeProxy)));
+  const peakWindGust12hMph = Math.round(Math.max(...convSource.map((s) => s.gustMph)));
+  const peakLapse12h = Number(Math.max(...convSource.map((s) => s.lapseRate700to500)).toFixed(1));
+  const peakDew12h = Math.round(Math.max(...convSource.map((s) => s.dewF)));
+  const peakDewConv12h = Math.round(Math.max(...convSource.map((s) => s.dewF)));
   const nwsThunderProb12h = Math.round(Math.max(...samples.map((s) => s.thunderProbPct || 0), 0));
 
-  let peakSlot = samples[0];
-  for (const s of samples) {
+  let peakSlot = convSource[0];
+  for (const s of convSource) {
     if (s.compositeRank > peakSlot.compositeRank) peakSlot = s;
   }
   const peakThreatTimeLabel = (peakSlot.compositeRank >= 0.8 || peakCape12h >= 250)
@@ -1842,16 +1881,23 @@ export function analyzeEnvironment(openMeteo, current = {}, mcdCount = 0, option
   const shear0to3KmKt = Math.round(nowSample.shear0to3KmKt);
   const bulkShear0to6KmKt = Math.round(nowSample.deepShearKt);
   const veeringDeg = Math.round(nowSample.veer850);
+  const convVeerDeg = convectiveSamples.length > 0 ? Math.round(peakSlot.veer850) : veeringDeg;
   const cinNow = Math.round(nowSample.cin);
 
   const dewF = toFiniteNumber(safeCurrent.dewpointF) ?? Math.round(nowSample.dewF) ?? 45;
-  const effDewF = Math.max(dewF, peakDew12h);
+  const effDewF = convectiveSamples.length > 0
+    ? Math.max(nowSample.cape >= 100 ? dewF : -99, peakDewConv12h)
+    : Math.max(dewF, peakDew12h);
   const pTrend = toFiniteNumber(safeCurrent.pressureTrend3h) ?? 0;
   // Strictly local convective MDs only (Spec §1 #2 & §6.1 #2)
   const localConvMcd = multiDaySpc && Number.isFinite(Number(multiDaySpc.localConvectiveMcdCount))
     ? Math.max(0, Math.floor(Number(multiDaySpc.localConvectiveMcdCount)))
     : Math.max(0, Math.floor(toFiniteNumber(mcdCount) ?? 0));
   const activeMcdCount = localConvMcd;
+  const localMcdsList = Array.isArray(multiDaySpc?.localConvectiveMcds) ? multiDaySpc.localConvectiveMcds : [];
+  const allMcdsWatchUnlikely = localMcdsList.length > 0 && localMcdsList.every(
+    (m) => m?.isWatchUnlikely || /\bWATCH\s+(?:IS\s+)?UNLIKELY\b/i.test(String(m?.concerning || ''))
+  );
 
   // Official SPC Day 1 Outlook, 2026 CIG & Active Local Watch Integration
   const spcDay1Cat = String(multiDaySpc?.day1Category || 'NONE').toUpperCase();
@@ -1887,15 +1933,15 @@ export function analyzeEnvironment(openMeteo, current = {}, mcdCount = 0, option
   else if (peakCape12h >= 750) score += 2;
   else if (peakCape12h >= 200) score += 1;
 
-  // Deep-layer supercell shear (0-6 km: 10m -> 500 hPa) — gated on instability
+  // Deep-layer supercell shear (0-6 km: 10m -> 500 hPa) — co-located with convective hours
   if (hasInstability) {
     if (peakBulkShearKt >= 45) score += 3;
     else if (peakBulkShearKt >= 35) score += 2;
     else if (peakBulkShearKt >= 25) score += 1;
 
     // Low-level tornado shear & veering (0-1.5 km: 10m -> 850 hPa)
-    if (peakLowLevelShearKt >= 30 && (veeringDeg >= 20 || peakSrh0to1_12h >= 200)) score += 3;
-    else if (peakLowLevelShearKt >= 22 && (veeringDeg >= 10 || peakSrh0to1_12h >= 120)) score += 2;
+    if (peakLowLevelShearKt >= 30 && (convVeerDeg >= 20 || peakSrh0to1_12h >= 200)) score += 3;
+    else if (peakLowLevelShearKt >= 22 && (convVeerDeg >= 10 || peakSrh0to1_12h >= 120)) score += 2;
     else if (peakLowLevelShearKt >= 16) score += 1;
   }
 
@@ -1909,7 +1955,7 @@ export function analyzeEnvironment(openMeteo, current = {}, mcdCount = 0, option
     else if (pTrend <= -1.5) score += 1;
   }
 
-  if (activeMcdCount > 0) score += 2;
+  if (activeMcdCount > 0) score += allMcdsWatchUnlikely ? 1 : 2;
   // Official SPC composite & outlook boosts
   if (peakStp12h >= 3.0 || peakShip12h >= 1.5 || peakEhi0to1_12h >= 3.0) score += 2;
   else if (peakStp12h >= 1.0 || peakScp12h >= 4.0 || peakShip12h >= 1.0 || peakEhi0to1_12h >= 1.5) score += 1;
@@ -1925,13 +1971,15 @@ export function analyzeEnvironment(openMeteo, current = {}, mcdCount = 0, option
     score = Math.min(score, 2);
   }
 
-  // High-Shear, Low-CAPE (Dixie Alley classic) signature
-  const isHslc = hasInstability && peakCape12h >= 100 && peakCape12h <= 750 &&
-    peakLowLevelShearKt >= 25 && peakBulkShearKt >= 35 && effDewF >= 58;
+  // Co-located High-Shear, Low-CAPE (100-500 J/kg) vs High-CAPE (>500 J/kg) Supercell Primed
+  const anySlotHslc = samples.some((s) => s.isSlotHslc);
+  const anySlotHighCapSupercell = samples.some((s) => s.isSlotHighShearSupercell);
+  const isHslc = hasInstability && peakCape12h >= 100 && peakCape12h <= 500 && anySlotHslc;
 
-  // Strong moisture + shear + CAPE supercell setup
+  // Strong moisture + shear + CAPE (>500 J/kg) supercell setup
   const isSupercellSetup = hasInstability && (
-    (peakCape12h >= 500 && peakBulkShearKt >= 35 && peakLowLevelShearKt >= 20 && effDewF >= 58) ||
+    anySlotHighCapSupercell ||
+    (peakCape12h > 500 && peakBulkShearKt >= 35 && peakLowLevelShearKt >= 20 && effDewF >= 58) ||
     peakScp12h >= 3.0 ||
     peakStp12h >= 1.0
   );
@@ -1952,18 +2000,18 @@ export function analyzeEnvironment(openMeteo, current = {}, mcdCount = 0, option
     spcTorPct: spcTor.pct
   });
 
-  // Individual 3-Hazard Severe Risk Classification with 2026 CIG & EHI Escalation (Spec §6.4)
+  // Individual 3-Hazard Severe Risk Classification with HSLC Cap (100-500 J/kg without Watch capped at MOD / Rank <= 2)
   let torRank = 0;
   let torDetail = 'Stable / low helicity';
   if (hasPdsTorWatch || peakStp12h >= 4.0 || peakEhi0to1_12h >= 3.0 || (spcTor.pct >= 15 && spcTor.cigRank >= 1) || spcTor.cigRank >= 2) {
     torRank = 4;
     torDetail = hasPdsTorWatch ? 'PDS Tornado Watch Active' : `Peak STP ${peakStp12h} · EHI ${peakEhi0to1_12h} · SRH ${peakSrh0to1_12h}`;
-  } else if (hasTorWatch || peakStp12h >= 1.5 || spcTor.pct >= 10 || spcTor.cigRank >= 1 || (isHslc && peakSrh0to1_12h >= 250)) {
+  } else if (hasTorWatch || (peakCape12h > 500 && (peakStp12h >= 1.5 || isSupercellSetup)) || spcTor.pct >= 10 || spcTor.cigRank >= 1) {
     torRank = 3;
     torDetail = hasTorWatch ? 'Tornado Watch Active' : `Peak STP ${peakStp12h} · SRH ${peakSrh0to1_12h} m²/s²`;
   } else if (peakStp12h >= 0.5 || isHslc || spcTor.pct >= 5 || (hasInstability && peakSrh0to1_12h >= 150 && peakBulkShearKt >= 35)) {
     torRank = 2;
-    torDetail = isHslc ? `HSLC QLCS/spin-up (${peakSrh0to1_12h} SRH)` : `STP ${peakStp12h} · LCL ${nowSample.lclMeters}m`;
+    torDetail = isHslc ? `Conditional HSLC / QLCS spin-up (${peakSrh0to1_12h} SRH)` : `STP ${peakStp12h} · LCL ${nowSample.lclMeters}m`;
   } else if (spcTor.pct >= 2 || (hasInstability && peakSrh0to1_12h >= 100 && peakCape12h >= 250)) {
     torRank = 1;
     torDetail = spcTor.pct >= 2 ? `SPC ${multiDaySpc.day1TornadoProb} Tornado` : `Isolated rotation (${peakSrh0to1_12h} SRH)`;
@@ -2013,14 +2061,20 @@ export function analyzeEnvironment(openMeteo, current = {}, mcdCount = 0, option
   let level = 'low';
 
   if (hasInstability) {
-    if (hasPdsTorWatch || spcRank >= 5 || score >= 11 || peakStp12h >= 3.0) {
+    if (hasPdsTorWatch || spcRank >= 5 || peakStp12h >= 3.0 || (score >= 12 && peakCape12h >= 1500)) {
       regime = 'High-End Severe / Outbreak';
       level = 'high';
-    } else if (hasTorWatch || hasSvrWatch || spcRank >= 4 || score >= 9 || (isSupercellSetup && score >= 8) || maxHazardRank >= 3) {
-      regime = isHslc ? 'HSLC Rotating Threat' : 'Supercell Favorable';
+    } else if (hasTorWatch || (peakCape12h > 500 && isSupercellSetup)) {
+      regime = 'Tornado Environment Primed';
       level = 'high';
-    } else if (spcRank >= 3 || score >= 6 || isHslc || maxHazardRank >= 2) {
-      regime = isHslc ? 'HSLC Watchful (Shear-Driven)' : 'Elevated Convective';
+    } else if (hasSvrWatch || spcRank >= 4 || (peakCape12h > 500 && (score >= 9 || maxHazardRank >= 3))) {
+      regime = 'Supercell Favorable';
+      level = 'high';
+    } else if (isHslc) {
+      regime = 'Conditional / HSLC';
+      level = 'mod';
+    } else if (spcRank >= 3 || score >= 6 || maxHazardRank >= 2) {
+      regime = 'Elevated Convective';
       level = 'mod';
     } else if (spcRank >= 2 || (score >= 4 && peakCape12h >= 150)) {
       regime = 'Marginal Convective';
@@ -2098,7 +2152,9 @@ export function analyzeEnvironment(openMeteo, current = {}, mcdCount = 0, option
   if (shouldTriggerProactive) {
     proactiveAlerts.push({
       id: `convective_${level}_${isHslc ? 'hslc' : 'std'}_${nocturnalEscalated ? 'night' : 'day'}`,
-      title: nocturnalEscalated ? `Nocturnal ${regime}` : `${regime} Environment`,
+      title: nocturnalEscalated
+        ? `Nocturnal ${regime}`
+        : (regime.includes('Primed') ? regime : `${regime} Environment`),
       summary: `Mode: ${convectiveModeLabel} • Peak ${peakThreatTimeLabel} • STP ${peakStp12h} • EHI ${peakEhi0to1_12h} • SCP ${peakScp12h} • SHIP ${peakShip12h} • CAPE ${Math.round(peakCape12h)} J/kg • Tor: ${hazards.tornado.label} / Hail: ${hazards.hail.label} / Wind: ${hazards.wind.label}`,
       level
     });
@@ -2108,6 +2164,7 @@ export function analyzeEnvironment(openMeteo, current = {}, mcdCount = 0, option
     regime,
     level,
     score,
+    isStaleHourlyIndex,
     spcCategory: spcDay1Cat,
     convectiveMode,
     convectiveModeLabel,

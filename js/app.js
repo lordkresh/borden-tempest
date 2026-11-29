@@ -163,6 +163,8 @@ const state = {
   wakeLockSentinel: null,
   wasHidden: false,
   refreshSeq: 0,
+  radarLoadSeq: 0,
+  radarAbortController: null,
   pendingRefresh: null,
   notifiedMap: loadNotifiedMap()
 };
@@ -392,7 +394,8 @@ function updateDataStalenessBanner(nowMs = Date.now()) {
     nwsBundle: effectiveNws,
     stormCells: state.iemIntel?.stormCellsGeoJson || state.stormCells,
     nowMs,
-    thresholdMs: STALE_THRESHOLD_MS
+    thresholdMs: STALE_THRESHOLD_MS,
+    timeZone: activeTimeZone()
   });
   state.staleness = staleness;
 
@@ -1321,7 +1324,7 @@ async function refreshAllData(silent = false) {
       state.locationAnchor = buildLocationAnchor({
         lat,
         lon,
-        activeLocation: state.activeLocation,
+        locationName: state.activeLocation?.name,
         nwsBundle: state.nwsBundle,
         openMeteo: state.openMeteo,
         asosMos: state.asosMos,
@@ -1853,6 +1856,15 @@ async function selectWssiOverlayLayer(layerId) {
 }
 
 async function loadRadarFramesForCurrentProduct() {
+  const reqSeq = ++state.radarLoadSeq;
+  try {
+    state.radarAbortController?.abort?.();
+  } catch {
+    // ignore
+  }
+  const ac = typeof AbortController === 'function' ? new AbortController() : null;
+  state.radarAbortController = ac;
+
   const prod = state.settings.radarProduct || 'CONUS_MOSAIC';
   const loc = state.activeLocation || getSavedHomeLocation();
   const site = state.selectedRadarSite || findNearestNexradStation(loc.lat, loc.lon).id;
@@ -1863,7 +1875,11 @@ async function loadRadarFramesForCurrentProduct() {
     frameTimeEl.textContent = 'Loading radar scans...';
   }
   try {
-    const frames = await buildRadarFrames(prod, site, { timeZone: activeTimeZone() });
+    const frames = await buildRadarFrames(prod, site, {
+      timeZone: activeTimeZone(),
+      signal: ac?.signal ?? null
+    });
+    if (reqSeq !== state.radarLoadSeq) return;
     const nextFrames = Array.isArray(frames) ? frames : [];
     const sameExisting =
       state.radarFrames.length > 0 &&
@@ -1879,7 +1895,8 @@ async function loadRadarFramesForCurrentProduct() {
     updateDataStalenessBanner();
     const playBtn = document.getElementById('btn-radar-play');
     if (playBtn) playBtn.textContent = radarMap.playing ? '⏸' : '▶';
-  } catch {
+  } catch (err) {
+    if (reqSeq !== state.radarLoadSeq || err?.name === 'AbortError' || err?.code === 'ABORTED') return;
     if (frameTimeEl && !radarMap.frames?.length) {
       frameTimeEl.textContent = 'Radar scans unavailable';
     }
@@ -3084,7 +3101,7 @@ function renderDashboard() {
   const anchor = state.locationAnchor || buildLocationAnchor({
     lat: state.activeLocation?.lat,
     lon: state.activeLocation?.lon,
-    activeLocation: state.activeLocation,
+    locationName: state.activeLocation?.name,
     nwsBundle: state.nwsBundle,
     openMeteo: state.openMeteo,
     asosMos: mos,

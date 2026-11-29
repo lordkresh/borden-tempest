@@ -41,6 +41,7 @@ export function cleanReflectivityTileRgba(rgba, width, height) {
   // 3 = candidate white hail core (mx >= 238 && mn >= 232)
   const state = new Uint8Array(totalPixels);
   let hasWhiteCandidate = false;
+  let keptPrecipPixels = 0;
 
   // Pass 1: Empirical HSV clear-air clutter suppression
   for (let p = 0; p < totalPixels; p++) {
@@ -97,7 +98,9 @@ export function cleanReflectivityTileRgba(rgba, width, height) {
       continue;
     }
 
-    state[p] = (hue <= 22 || hue > 278) ? 2 : 1;
+    const code = (hue <= 22 || hue > 278) ? 2 : 1;
+    state[p] = code;
+    keptPrecipPixels++;
   }
 
   // Pass 1b: Preserve white hail cores ONLY when supported by nearby red/magenta precipitation
@@ -124,6 +127,7 @@ export function cleanReflectivityTileRgba(rgba, width, height) {
         }
         if (hasCoreSupport) {
           state[p] = 1;
+          keptPrecipPixels++;
         } else {
           state[p] = 0;
           const idx = p * 4;
@@ -135,6 +139,9 @@ export function cleanReflectivityTileRgba(rgba, width, height) {
       }
     }
   }
+
+  // Early exit: skip 3x3 despeckle pass when tile has 0 precipitating pixels
+  if (keptPrecipPixels === 0) return rgba;
 
   // Pass 2: Single-pass 3x3 despeckle (>= 2 valid neighbors) + soft outer-edge feathering (2-3 neighbors -> alpha 190)
   for (let y = 0; y < h; y++) {
@@ -227,29 +234,54 @@ async function decodePngBuffer(rawBuf) {
   throw new Error('Image decoder unavailable');
 }
 
-async function cleanReflectivityTileBytes(rawBuf) {
+const _cleanCanvasPool = [];
+
+function borrowCleanCanvas(width, height) {
+  const entry = _cleanCanvasPool.pop();
+  if (entry) {
+    if (entry.canvas.width !== width) entry.canvas.width = width;
+    if (entry.canvas.height !== height) entry.canvas.height = height;
+    return entry;
+  }
+  if (typeof document !== 'undefined' && typeof document.createElement === 'function') {
+    const canvas = document.createElement('canvas');
+    canvas.width = width;
+    canvas.height = height;
+    return { canvas, isOffscreen: false };
+  }
+  if (typeof OffscreenCanvas === 'function') {
+    return { canvas: new OffscreenCanvas(width, height), isOffscreen: true };
+  }
+  return null;
+}
+
+function returnCleanCanvas(entry) {
+  if (entry && _cleanCanvasPool.length < 6) {
+    _cleanCanvasPool.push(entry);
+  }
+}
+
+async function cleanReflectivityTileBytes(rawBuf, signal = null) {
   if (!(rawBuf instanceof ArrayBuffer) || rawBuf.byteLength === 0) {
     return rawBuf;
   }
+  if (signal?.aborted) {
+    throw new DOMException('Aborted', 'AbortError');
+  }
   let decoded = null;
+  let pooled = null;
   try {
     decoded = await decodePngBuffer(rawBuf);
+    if (signal?.aborted) {
+      throw new DOMException('Aborted', 'AbortError');
+    }
     const width = decoded.width | 0;
     const height = decoded.height | 0;
     if (width <= 0 || height <= 0) return rawBuf;
 
-    let canvas = null;
-    let isOffscreen = false;
-    if (typeof document !== 'undefined' && typeof document.createElement === 'function') {
-      canvas = document.createElement('canvas');
-      canvas.width = width;
-      canvas.height = height;
-    } else if (typeof OffscreenCanvas === 'function') {
-      canvas = new OffscreenCanvas(width, height);
-      isOffscreen = true;
-    } else {
-      return rawBuf;
-    }
+    pooled = borrowCleanCanvas(width, height);
+    if (!pooled) return rawBuf;
+    const { canvas, isOffscreen } = pooled;
 
     const ctx = canvas.getContext('2d', { willReadFrequently: true });
     if (!ctx) return rawBuf;
@@ -274,11 +306,13 @@ async function cleanReflectivityTileBytes(rawBuf) {
 
     if (!outBlob || outBlob.size === 0) return rawBuf;
     return await outBlob.arrayBuffer();
-  } catch {
+  } catch (err) {
+    if (err?.name === 'AbortError' || signal?.aborted) throw err;
     // 100% safe fallback to raw HTTPS bytes on any decode/CORS/environment failure — zero console errors
     return rawBuf;
   } finally {
     decoded?.close?.();
+    if (pooled) returnCleanCanvas(pooled);
   }
 }
 
@@ -290,16 +324,17 @@ async function handleCleanReflectivityTileRequest(params, abortController) {
     throw new Error('Invalid reflectivity tile URL');
   }
 
+  const signal = abortController?.signal ?? null;
   const fetchInit = { cache: 'no-store' };
-  if (abortController && abortController.signal) {
-    fetchInit.signal = abortController.signal;
+  if (signal) {
+    fetchInit.signal = signal;
   }
   const resp = await fetch(httpsUrl, fetchInit);
   if (!resp.ok) {
     throw new Error(`Tile HTTP ${resp.status}`);
   }
   const rawBuf = await resp.arrayBuffer();
-  const cleanedBuf = await cleanReflectivityTileBytes(rawBuf);
+  const cleanedBuf = await cleanReflectivityTileBytes(rawBuf, signal);
   return {
     data: cleanedBuf,
     cacheControl: 'no-store'
@@ -1013,6 +1048,7 @@ export class RadarMapController {
       this._mountedFrameKey = null;
       this._mountedRadarLayerIds = [];
       this._mountedRadarSourceIds = [];
+      this._visibleFrameIdx = -1;
       try {
         this.map.setStyle(BASEMAP_STYLES[styleKey]);
       } catch (err) {
@@ -1036,6 +1072,7 @@ export class RadarMapController {
         this._reportError(err);
       }
     });
+    this._visibleFrameIdx = this.frameIdx;
   }
 
   setLayerVisibility(key, visible) {
@@ -1120,18 +1157,36 @@ export class RadarMapController {
   scrubTo(idx) {
     if (!this.frames.length) return;
     const clamped = Math.max(0, Math.min(this.frames.length - 1, Number(idx) || 0));
+    const prevIdx = Number.isInteger(this._visibleFrameIdx) ? this._visibleFrameIdx : -1;
     this.frameIdx = clamped;
     if (this.ready && this.map && !this._destroyed) {
-      this.frames.forEach((_, i) => {
-        const lid = `tempest_radar_lyr_${i}`;
+      if (prevIdx >= 0 && prevIdx < this.frames.length && prevIdx !== clamped) {
         try {
-          if (this.map.getLayer(lid)) {
-            this.map.setPaintProperty(lid, 'raster-opacity', i === this.frameIdx ? this.opacity : 0);
+          const prevLid = `tempest_radar_lyr_${prevIdx}`;
+          if (this.map.getLayer(prevLid)) {
+            this.map.setPaintProperty(prevLid, 'raster-opacity', 0);
           }
+          const nextLid = `tempest_radar_lyr_${clamped}`;
+          if (this.map.getLayer(nextLid)) {
+            this.map.setPaintProperty(nextLid, 'raster-opacity', this.opacity);
+          }
+          this._visibleFrameIdx = clamped;
         } catch (err) {
           this._reportError(err);
         }
-      });
+      } else {
+        this.frames.forEach((_, i) => {
+          const lid = `tempest_radar_lyr_${i}`;
+          try {
+            if (this.map.getLayer(lid)) {
+              this.map.setPaintProperty(lid, 'raster-opacity', i === this.frameIdx ? this.opacity : 0);
+            }
+          } catch (err) {
+            this._reportError(err);
+          }
+        });
+        this._visibleFrameIdx = clamped;
+      }
     }
     this._notifyFrame();
   }
@@ -1379,7 +1434,7 @@ export class RadarMapController {
       source: 'tempest_spc',
       paint: {
         'fill-color': [
-          'match', ['coalesce', ['get', 'LABEL'], ''],
+          'match', ['upcase', ['coalesce', ['get', 'LABEL'], ['get', 'label'], '']],
           'TSTM', '#4caf50', 'MRGL', '#2e7d32', 'SLGT', '#fdd835', 'ENH', '#fb8c00', 'MDT', '#e53935', 'HIGH', '#d500f9',
           '0.02', '#2e7d32', '2%', '#2e7d32', '0.05', '#8d6e63', '5%', '#8d6e63', '0.10', '#fdd835', '10%', '#fdd835',
           '0.15', '#fb8c00', '15%', '#fb8c00', '0.30', '#e53935', '30%', '#e53935', '0.45', '#d500f9', '45%', '#d500f9',
@@ -1404,7 +1459,7 @@ export class RadarMapController {
       source: 'tempest_flood',
       paint: {
         'fill-color': [
-          'match', ['coalesce', ['get', 'OUTLOOK'], ''],
+          'match', ['upcase', ['coalesce', ['get', 'OUTLOOK'], ['get', 'outlook'], '']],
           'MRGL', '#26a69a', 'SLGT', '#fdd835', 'MDT', '#ef5350', 'HIGH', '#d500f9',
           '#00bfa5'
         ],
@@ -1694,6 +1749,7 @@ export class RadarMapController {
     this._mountedRadarLayerIds = [];
     this._mountedRadarSourceIds = [];
     this._mountedFrameKey = null;
+    this._visibleFrameIdx = -1;
   }
 
   _rebuildRadarLayers() {
@@ -1703,6 +1759,7 @@ export class RadarMapController {
     if (!this.frames.length) return;
 
     this._mountedFrameKey = `${this.productCode}::${this.frames.map((f) => f.tileUrl).join('|')}`;
+    this._visibleFrameIdx = this.frameIdx;
     const beforeLayer = this.map.getLayer('tempest_spc_fill') ? 'tempest_spc_fill' : undefined;
     const useCleanProtocol =
       CLEANABLE_REFLECTIVITY_PRODUCTS.has(String(this.productCode || '').toUpperCase()) &&

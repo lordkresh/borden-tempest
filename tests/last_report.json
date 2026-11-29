@@ -1,0 +1,944 @@
+{
+  "total": 143,
+  "passed": 143,
+  "failed": 0,
+  "screenshots": [
+    {
+      "path": "C:\\Users\\jamie\\Downloads\\genetics\\borden-tempest-ios\\tests\\screenshots\\tempest_desktop_1280x800.png",
+      "caption": "Headless Desktop 1280x800 verified clear dashboard"
+    },
+    {
+      "path": "C:\\Users\\jamie\\Downloads\\genetics\\borden-tempest-ios\\tests\\screenshots\\tempest_mobile_430x932.png",
+      "caption": "Headless Mobile430 430x932 verified clear dashboard"
+    },
+    {
+      "path": "C:\\Users\\jamie\\Downloads\\genetics\\borden-tempest-ios\\tests\\screenshots\\tempest_mobile_390x844.png",
+      "caption": "Headless Mobile390 390x844 verified clear dashboard"
+    },
+    {
+      "path": "C:\\Users\\jamie\\Downloads\\genetics\\borden-tempest-ios\\tests\\screenshots\\tempest_mobile_alerts_clear_390x844.png",
+      "caption": "Mobile 390x844 Alerts screen (Clear Sky Sanctuary luxury state)"
+    },
+    {
+      "path": "C:\\Users\\jamie\\Downloads\\genetics\\borden-tempest-ios\\tests\\screenshots\\tempest_mobile_settings_390x844.png",
+      "caption": "Mobile 390x844 Settings / Monitor screen (luxury grouped obsidian glass)"
+    },
+    {
+      "path": "C:\\Users\\jamie\\Downloads\\genetics\\borden-tempest-ios\\tests\\screenshots\\tempest_mobile_375x812.png",
+      "caption": "Headless Mobile375 375x812 verified clear dashboard"
+    },
+    {
+      "path": "C:\\Users\\jamie\\Downloads\\genetics\\borden-tempest-ios\\tests\\screenshots\\tempest_mobile_landscape_844x390.png",
+      "caption": "Headless MobileLandscape 844x390 verified clear dashboard"
+    },
+    {
+      "path": "C:\\Users\\jamie\\Downloads\\genetics\\borden-tempest-ios\\tests\\screenshots\\tempest_mobile_stale_banner.png",
+      "caption": "Mobile staleness warning banner visible for >15m data"
+    },
+    {
+      "path": "C:\\Users\\jamie\\Downloads\\genetics\\borden-tempest-ios\\tests\\screenshots\\tempest_mobile_tornado_warning.png",
+      "caption": "Synthetic Tornado Warning alert popup on mobile"
+    },
+    {
+      "path": "C:\\Users\\jamie\\Downloads\\genetics\\borden-tempest-ios\\tests\\screenshots\\tempest_mobile_alerts_active_390x844.png",
+      "caption": "Mobile 390x844 Alerts screen (Active Tornado Warning editorial card)"
+    },
+    {
+      "path": "C:\\Users\\jamie\\Downloads\\genetics\\borden-tempest-ios\\tests\\screenshots\\tempest_mobile_radar_cockpit_390x844.png",
+      "caption": "Mobile 390x844 Radar Cockpit (luxury frosted glacier-glass dock & 20-65+ dBZ colorbar)"
+    },
+    {
+      "path": "C:\\Users\\jamie\\Downloads\\genetics\\borden-tempest-ios\\tests\\screenshots\\tempest_mobile_radar_inspect_cell.png",
+      "caption": "Mobile Radar + Storm Cell Weather-System Inspector Sheet open"
+    },
+    {
+      "path": "C:\\Users\\jamie\\Downloads\\genetics\\borden-tempest-ios\\tests\\screenshots\\tempest_mobile_radar_inspect_warning.png",
+      "caption": "Mobile Radar + NWS Tornado Warning Inspector & Multi-System Switcher"
+    },
+    {
+      "path": "C:\\Users\\jamie\\Downloads\\genetics\\borden-tempest-ios\\tests\\screenshots\\tempest_ios_winter_card_390x844.png",
+      "caption": "iOS/PWA 390x844 Dashboard #pro-winter-card under winter_ice_storm (0.35\" glaze, 36F warm nose, timeline)"
+    },
+    {
+      "path": "C:\\Users\\jamie\\Downloads\\genetics\\borden-tempest-ios\\tests\\screenshots\\tempest_ios_winter_wssi_models_390x844.png",
+      "caption": "iOS/PWA 390x844 #pro-winter-card WSSI jump pills & HRRR/GFS/ECMWF/NWS spread"
+    },
+    {
+      "path": "C:\\Users\\jamie\\Downloads\\genetics\\borden-tempest-ios\\tests\\screenshots\\tempest_ios_radar_wssi_390x844.png",
+      "caption": "iOS/PWA 390x844 Radar WPC WSSI overlay active (Booneville MAJOR polygon)"
+    },
+    {
+      "path": "C:\\Users\\jamie\\Downloads\\genetics\\borden-tempest-ios\\tests\\screenshots\\tempest_ios_radar_wssi_inspect_390x844.png",
+      "caption": "iOS/PWA 390x844 Radar WPC WSSI overlay + MAJOR Inspect Sheet"
+    },
+    {
+      "path": "C:\\Users\\jamie\\Downloads\\genetics\\borden-tempest-ios\\tests\\screenshots\\tempest_ios_warm_ground_390x844.png",
+      "caption": "iOS/PWA 390x844 #pro-winter-card under Booneville winter_warm_ground (0.0\" road accum, 45\u00b0F ground melts flakes, 0 warm-nose cells)"
+    },
+    {
+      "path": "C:\\Users\\jamie\\Downloads\\genetics\\borden-tempest-ios\\tests\\screenshots\\tempest_ios_wofs_modal_390x844.png",
+      "caption": "iOS/PWA 390x844 #wofs-modal open (unclipped close button + verbatim NSSL attribution)"
+    }
+  ],
+  "failures": [],
+  "checks": [
+    {
+      "suite": "A:Unit:Data Pipeline & Network Resilience (@data-auditor)",
+      "name": "Exports required staleness, UTC/Central time, and binary radar helpers",
+      "passed": true,
+      "detail": ""
+    },
+    {
+      "suite": "A:Unit:Data Pipeline & Network Resilience (@data-auditor)",
+      "name": "parseUtcTimestampMs parses UTC ISO, offset ISO, naive ISO as UTC, and epoch ms safely",
+      "passed": true,
+      "detail": ""
+    },
+    {
+      "suite": "A:Unit:Data Pipeline & Network Resilience (@data-auditor)",
+      "name": "formatCentralTime strictly converts UTC to America/Chicago (CST & CDT) regardless of host TZ",
+      "passed": true,
+      "detail": ""
+    },
+    {
+      "suite": "A:Unit:Data Pipeline & Network Resilience (@data-auditor)",
+      "name": "evaluateDataStaleness enforces hard >15-minute threshold on radar frames & Open-Meteo",
+      "passed": true,
+      "detail": ""
+    },
+    {
+      "suite": "A:Unit:Data Pipeline & Network Resilience (@data-auditor)",
+      "name": "validateRadarBinaryFrame accepts valid PNG/GZIP/NEXRAD L3 and rejects truncated/corrupted frames",
+      "passed": true,
+      "detail": ""
+    },
+    {
+      "suite": "A:Unit:Data Pipeline & Network Resilience (@data-auditor)",
+      "name": "fetchRadarBinaryFrame fast-fails on 404 & CORS, retries bounded on 503, rejects truncated binary, and aborts on timeout",
+      "passed": true,
+      "detail": ""
+    },
+    {
+      "suite": "A:Unit:Data Pipeline & Network Resilience (@data-auditor)",
+      "name": "Public fetchers attach _meta timestamps, do not poison TTL cache on error, and have zero unhandled rejections offline",
+      "passed": true,
+      "detail": ""
+    },
+    {
+      "suite": "A:Unit:Data Pipeline & Network Resilience (@data-auditor)",
+      "name": "updater.checkForUpdates handles 503, network errors, and timeouts gracefully without throwing",
+      "passed": true,
+      "detail": ""
+    },
+    {
+      "suite": "A:Unit:Data Pipeline & Network Resilience (@data-auditor)",
+      "name": "Regressions for @data-auditor #31 fixes: undefined-id alerts, compact IEM UTC, utc_offset_seconds, omitted siteId fallback",
+      "passed": true,
+      "detail": ""
+    },
+    {
+      "suite": "A:Unit:Data Pipeline & Network Resilience (@data-auditor)",
+      "name": "Regressions for #35: fetchNwsAfd 64-entry cache cap & fetchIemStormIntel expired wpc_ero eviction",
+      "passed": true,
+      "detail": ""
+    },
+    {
+      "suite": "A:Unit:Data Pipeline & Network Resilience (@data-auditor)",
+      "name": "Regressions for #35: updater.js malformed schema, stalled timeout & idempotent init() listener guard",
+      "passed": true,
+      "detail": ""
+    },
+    {
+      "suite": "A:Unit:Data Pipeline & Network Resilience (@data-auditor)",
+      "name": "Regressions for @ios-pwa-auditor #41-2: NWS cached-points offline throw, IEM null cellsFetchedAtMs, NEXRAD msgLen<18, PNG missing IDAT, Central hour helpers",
+      "passed": true,
+      "detail": ""
+    },
+    {
+      "suite": "A:Unit:Data Pipeline & Network Resilience (@data-auditor)",
+      "name": "Regressions for @ios-pwa-auditor #41-4: updater Retry-After support & already-waiting SW surfaced on relaunch",
+      "passed": true,
+      "detail": ""
+    },
+    {
+      "suite": "A:Unit:Data Pipeline & Network Resilience (@data-auditor)",
+      "name": "v1.8.1 OTA Zero-Loop Proof: versionCode 16 (with stale registration.waiting) & 15 return UP_TO_DATE; versionCode 17 returns UPDATE_AVAILABLE; applyUpdateNow waits for installing -> SKIP_WAITING -> controllerchange",
+      "passed": true,
+      "detail": ""
+    },
+    {
+      "suite": "A:Unit:Pro Winter Suite Parity (@ios-winter-audit)",
+      "name": "computeWetBulbF, dynamicSlrForTempF, classifyIceRisk & warm-nose P-type/accretion parity",
+      "passed": true,
+      "detail": ""
+    },
+    {
+      "suite": "A:Unit:Pro Winter Suite Parity (@ios-winter-audit)",
+      "name": "parseNwsGridWinter ISO-8601 duration proration (PT6H straddling 24h & P1D), WSSI PIP & 3-model spread",
+      "passed": true,
+      "detail": ""
+    },
+    {
+      "suite": "A:Unit:Pro Winter Suite Parity (@ios-winter-audit)",
+      "name": "Mocked fetchNwsPointBundle gridData, fetchOpenMeteoWinterModels & fetchWpcWssiBundle",
+      "passed": true,
+      "detail": ""
+    },
+    {
+      "suite": "A:Unit:Pro Winter Suite Parity (@ios-winter-audit)",
+      "name": "Regressions for @ios-winter-audit #75: trimNwsGridData export, wmoUnit:in + P1W, WINTER WX rank, uppercase IMPACT & offline resilience",
+      "passed": true,
+      "detail": ""
+    },
+    {
+      "suite": "A:Unit:Pro Winter Suite Parity (@ios-winter-audit)",
+      "name": "v1.7.1 Warm-Ground vs Snow & Mild-Air Parity: WARM_GROUND_MELTS (0.0\" roads), no spurious Thaw/WarmNose, and Mid-South Ice Storm COLD_GROUND_STICKS",
+      "passed": true,
+      "detail": ""
+    },
+    {
+      "suite": "A:Unit:Pro Winter Suite Parity (@ios-winter-audit)",
+      "name": "Audit regressions: IN_FLIGHT dedup, 4xx fail-fast, Retry-After cap, schema normalizers, radar WMS/N0S fallback & stale TZ",
+      "passed": true,
+      "detail": ""
+    },
+    {
+      "suite": "A:Unit:Point-in-Polygon & Geometry Hardening (@alert-auditor)",
+      "name": "Interior, exterior, exact vertex, and exact horizontal/vertical/diagonal edge checks",
+      "passed": true,
+      "detail": ""
+    },
+    {
+      "suite": "A:Unit:Point-in-Polygon & Geometry Hardening (@alert-auditor)",
+      "name": "Polygon with interior hole and MultiPolygon with hole",
+      "passed": true,
+      "detail": ""
+    },
+    {
+      "suite": "A:Unit:Point-in-Polygon & Geometry Hardening (@alert-auditor)",
+      "name": "Antimeridian (\u00b1180\u00b0) crossing polygon works accurately on both sides",
+      "passed": true,
+      "detail": ""
+    },
+    {
+      "suite": "A:Unit:Point-in-Polygon & Geometry Hardening (@alert-auditor)",
+      "name": "Swapped [lat, lon] and malformed/NaN geometry coordinates are guarded safely without throwing",
+      "passed": true,
+      "detail": ""
+    },
+    {
+      "suite": "A:Unit:Point-in-Polygon & Geometry Hardening (@alert-auditor)",
+      "name": "haversineMiles, computeStormIntercept & geometryCentroid have zero NaN on edge cases",
+      "passed": true,
+      "detail": ""
+    },
+    {
+      "suite": "A:Unit:NWS Alert Expiry, Superseding, Deduplication & Classification (@alert-auditor)",
+      "name": "Exports isAlertExpired and filterAndDeduplicateAlerts",
+      "passed": true,
+      "detail": ""
+    },
+    {
+      "suite": "A:Unit:NWS Alert Expiry, Superseding, Deduplication & Classification (@alert-auditor)",
+      "name": "isAlertExpired immediately rejects expired, exact-boundary, Cancel, and Expired alerts",
+      "passed": true,
+      "detail": ""
+    },
+    {
+      "suite": "A:Unit:NWS Alert Expiry, Superseding, Deduplication & Classification (@alert-auditor)",
+      "name": "filterAndDeduplicateAlerts purges expired, superseded (references / replacedBy / Cancel), and duplicates",
+      "passed": true,
+      "detail": ""
+    },
+    {
+      "suite": "A:Unit:Unit Conversions & Exact Hand-Calculated Severe-Weather Math (@alert-auditor)",
+      "name": "Unit conversion functions match exact meteorological constants and guard null/NaN",
+      "passed": true,
+      "detail": ""
+    },
+    {
+      "suite": "A:Unit:Unit Conversions & Exact Hand-Calculated Severe-Weather Math (@alert-auditor)",
+      "name": "analyzeEnvironment matches exact hand-calculated CAPE, SRH, 0-6km & 0-1.5km shear, Bunkers RM, LCL, lapse, STP & SCP",
+      "passed": true,
+      "detail": ""
+    },
+    {
+      "suite": "A:Unit:Unit Conversions & Exact Hand-Calculated Severe-Weather Math (@alert-auditor)",
+      "name": "analyzeEnvironment produces ZERO NaN on degenerate/zero-shear/null/extreme-CIN inputs",
+      "passed": true,
+      "detail": ""
+    },
+    {
+      "suite": "A:Unit:Unit Conversions & Exact Hand-Calculated Severe-Weather Math (@alert-auditor)",
+      "name": "Regressions for @alert-auditor #33: summer null hourly temp (no 0\u00b0F Hard Freeze) & audioEngine play() race",
+      "passed": true,
+      "detail": ""
+    },
+    {
+      "suite": "A:Unit:Unit Conversions & Exact Hand-Calculated Severe-Weather Math (@alert-auditor)",
+      "name": "Regressions for #35: resolveCurrentConditions unit-code resilience (NWS WMO & Open-Meteo \u00b0C/kmh/ms/kn)",
+      "passed": true,
+      "detail": ""
+    },
+    {
+      "suite": "A:Unit:Unit Conversions & Exact Hand-Calculated Severe-Weather Math (@alert-auditor)",
+      "name": "v1.6.0/v1.6.1 CAPE/CIN cap gating: zero-CAPE windy day stays Quiet/Stable & strong CIN (-250) damps score",
+      "passed": true,
+      "detail": ""
+    },
+    {
+      "suite": "A:Unit:Unit Conversions & Exact Hand-Calculated Severe-Weather Math (@alert-auditor)",
+      "name": "Regressions for @ios-pwa-auditor #41-3 & #41-5: mcdCount=null/NaN CIN cap, America/Chicago nocturnal TZ & audioEngine interrupted resume",
+      "passed": true,
+      "detail": ""
+    },
+    {
+      "suite": "A:Unit:Unit Conversions & Exact Hand-Calculated Severe-Weather Math (@alert-auditor)",
+      "name": "HSLC calibration: 220 J/kg high shear -> Conditional / HSLC; >500 J/kg or Tornado Watch -> Primed; unit & NaN guards",
+      "passed": true,
+      "detail": ""
+    },
+    {
+      "suite": "A:Unit:Radar Animation Loop, Lifecycle & Memory Leak Hardening (@pwa-engineer)",
+      "name": "Zero duplicate/zombie setInterval timers across rapid start/toggle/speed/product switches",
+      "passed": true,
+      "detail": ""
+    },
+    {
+      "suite": "A:Unit:Radar Animation Loop, Lifecycle & Memory Leak Hardening (@pwa-engineer)",
+      "name": "pauseForBackground / resumeFromBackground & visibilitychange cleanly pause and resume without zombie timers",
+      "passed": true,
+      "detail": ""
+    },
+    {
+      "suite": "A:Unit:Radar Animation Loop, Lifecycle & Memory Leak Hardening (@pwa-engineer)",
+      "name": "Switching products cleans stale radar layers/sources (no GPU/memory leak) & handles WebGL/map errors gracefully",
+      "passed": true,
+      "detail": ""
+    },
+    {
+      "suite": "A:Unit:Radar Animation Loop, Lifecycle & Memory Leak Hardening (@pwa-engineer)",
+      "name": "iOS Safari BFCache pagehide / pageshow (persisted=true) pauses and resumes with zero zombie intervals",
+      "passed": true,
+      "detail": ""
+    },
+    {
+      "suite": "A:Unit:Radar Animation Loop, Lifecycle & Memory Leak Hardening (@pwa-engineer)",
+      "name": "Interactive Radar Weather-System Click Inspection (#42/#43): all 8 system types, priority & multi-system collection",
+      "passed": true,
+      "detail": ""
+    },
+    {
+      "suite": "A:Unit:Radar Animation Loop, Lifecycle & Memory Leak Hardening (@pwa-engineer)",
+      "name": "v1.6.2 Radar Ground-Clutter Suppression Proof (64x64 RGBA): 100% clear-air cyan/blue/gray & isolated speckles stripped, 100% 55 dBZ storm core preserved",
+      "passed": true,
+      "detail": ""
+    },
+    {
+      "suite": "A:Unit:Radar Animation Loop, Lifecycle & Memory Leak Hardening (@pwa-engineer)",
+      "name": "v1.6.3 EMPIRICAL REAL-MEMPHIS-PALETTE Clutter Regression: 100% of real IEM Memphis clear-air colors & 1-px green dots cleared (alpha=0) while 100% of 55 dBZ storm core stays intact",
+      "passed": true,
+      "detail": ""
+    },
+    {
+      "suite": "A:Unit:Radar Animation Loop, Lifecycle & Memory Leak Hardening (@pwa-engineer)",
+      "name": "v1.6.2 MapLibre v4 tempest-clean protocol registration, reflectivity-only gating, raster-resampling linear & canvas/fallback proof",
+      "passed": true,
+      "detail": ""
+    },
+    {
+      "suite": "A:Unit:Radar Animation Loop, Lifecycle & Memory Leak Hardening (@pwa-engineer)",
+      "name": "v1.6.4 iOS Cold-Boot Resilience: deferred maplibregl recovery clears .radar-map-fallback cleanly with zero throw",
+      "passed": true,
+      "detail": ""
+    },
+    {
+      "suite": "A:Unit:Borden Tempest v2.0 Spec \u00a79.3 Parity & WoFS Compliance Suite (@ios-engineer)",
+      "name": "Fixture 2 (Warm-Ground Wet Snow Booneville): WET_SNOW_MELTING, roadSnow=0.0\", grassSnow<=0.1\", WARM_GROUND_MELTS, phaseDisagreement=true, confidence<75%",
+      "passed": true,
+      "detail": ""
+    },
+    {
+      "suite": "A:Unit:Borden Tempest v2.0 Spec \u00a79.3 Parity & WoFS Compliance Suite (@ios-engineer)",
+      "name": "Fixture 3 (Heavy Cold-Ground Accumulating Snow): ACCUMULATING_SNOW, COLD_GROUND_STICKS, roadSnow>=5.5\", confidenceTier=HIGH",
+      "passed": true,
+      "detail": ""
+    },
+    {
+      "suite": "A:Unit:Borden Tempest v2.0 Spec \u00a79.3 Parity & WoFS Compliance Suite (@ios-engineer)",
+      "name": "Fixtures 4 & 5 (Bourgouin Freezing Rain vs Sleet): exact PA/NA energy-area discrimination",
+      "passed": true,
+      "detail": ""
+    },
+    {
+      "suite": "A:Unit:Borden Tempest v2.0 Spec \u00a79.3 Parity & WoFS Compliance Suite (@ios-engineer)",
+      "name": "Fixture 6 (Severe Tornado Outbreak + CIG2 + Local MD Exclusion + WoFS Active & Standby Compliance)",
+      "passed": true,
+      "detail": ""
+    },
+    {
+      "suite": "A:Unit:Borden Tempest v2.0 Spec \u00a79.3 Parity & WoFS Compliance Suite (@ios-engineer)",
+      "name": "Fixture 7 (ASOS MOS Decay, Outlier Rejection, Wind-Drying Refreeze, Haversine >1km & America/Denver TZ)",
+      "passed": true,
+      "detail": ""
+    },
+    {
+      "suite": "A:Unit:Borden Tempest v2.0 Spec \u00a79.3 Parity & WoFS Compliance Suite (@ios-engineer)",
+      "name": "v2.0 Network Fetchers: fetchOpenMeteoModelMeta (5s non-blocking) & fetchSpcPointOutlooks (17 layers + CIG)",
+      "passed": true,
+      "detail": ""
+    },
+    {
+      "suite": "A:Unit:Borden Tempest v2.0 Spec \u00a79.3 Parity & WoFS Compliance Suite (@ios-engineer)",
+      "name": "BUG-I1 Regression (Visibility Fog Gating): ignores coarse GFS 0.02 mi spike when HRRR/NBM present, falls back to GFS only when both null",
+      "passed": true,
+      "detail": ""
+    },
+    {
+      "suite": "A:Gate",
+      "name": "Zero live network leakage in unit tests",
+      "passed": true,
+      "detail": ""
+    },
+    {
+      "suite": "A:Gate",
+      "name": "Zero uncaught exceptions / unhandled rejections / console errors in unit tests",
+      "passed": true,
+      "detail": ""
+    },
+    {
+      "suite": "B:PWA",
+      "name": "manifest.webmanifest schema & icon files valid",
+      "passed": true,
+      "detail": ""
+    },
+    {
+      "suite": "B:UTF8",
+      "name": "Zero-Mojibake Production Source Gate across all 13 files (index.html, js/**, css/**, version.json, sw.js, manifest.webmanifest)",
+      "passed": true,
+      "detail": "scanned=13"
+    },
+    {
+      "suite": "B:PWA",
+      "name": "Version consistency v1.8.1 / versionCode=16 / borden-tempest-v1.8.1-b16, SW no-cache shell revalidation & readyState cold-boot guard",
+      "passed": true,
+      "detail": "version.json=1.8.1/b16"
+    },
+    {
+      "suite": "B:Compliance",
+      "name": "v1.8.0 WoFS & Location Compliance Gate (exact lowercase /forecast URL, verbatim NSSL attribution, 0 deprecated bucket refs, GPS maximumAge:0, static/meta.json)",
+      "passed": true,
+      "detail": ""
+    },
+    {
+      "suite": "B:PWA",
+      "name": "index.html contains required iOS standalone PWA meta tags & obsidian theme-color",
+      "passed": true,
+      "detail": ""
+    },
+    {
+      "suite": "B:PWA",
+      "name": "styles.css configures all 4 iOS safe-area-insets & dynamic viewport height (100dvh/-webkit-fill-available)",
+      "passed": true,
+      "detail": ""
+    },
+    {
+      "suite": "B:SW",
+      "name": "Service Worker registers & activates cleanly",
+      "passed": true,
+      "detail": "{\"supported\": true, \"scope\": \"http://127.0.0.1:61407/\", \"activeState\": \"activated\", \"scriptURL\": \"http://127.0.0.1:61407/sw.js\"}"
+    },
+    {
+      "suite": "B:SW",
+      "name": "Service Worker controls page after reload",
+      "passed": true,
+      "detail": "controller=True"
+    },
+    {
+      "suite": "B:SW",
+      "name": "SW activate purges legacy caches (v1.5.0-b6..v1.8.0-b15) leaving v1.8.1-b16",
+      "passed": true,
+      "detail": "keys=['borden-tempest-v1.8.1-b16']"
+    },
+    {
+      "suite": "B:SW",
+      "name": "Static app shell cached in versioned CacheStorage",
+      "passed": true,
+      "detail": "caches=['borden-tempest-v1.8.1-b16'] entries=25"
+    },
+    {
+      "suite": "B:SW",
+      "name": "Regression #41-1: Live NWS/Open-Meteo/IEM/S3/NOAA/RainViewer/tilecache/wms/ridge/alerts/query-geojson/sw.js NEVER cached",
+      "passed": true,
+      "detail": ""
+    },
+    {
+      "suite": "B:SW",
+      "name": "Offline / 503 live endpoints never serve stale cached 200 OK weather data",
+      "passed": true,
+      "detail": "{\"https://api.weather.gov/alerts/active?point=34.6581,-88.5667\": {\"ok\": false, \"status\": 503}, \"https://api.open-meteo.com/v1/forecast?latitude=34.6581&longitude=-88.5667\": {\"ok\": false, \"status\": 503}, \"https://mesonet.agron.iastate.edu/cache/tile.py/1.0.0/nexrad-n0q-900913/5/8/12.png\": {\"ok\": false, \"status\": 503}, \"https://unidata-nexrad-level3.s3.amazonaws.com/KGWX/N0B_test.bin\": {\"ok\": false, \"status\": 503}}"
+    },
+    {
+      "suite": "B:SW",
+      "name": "Zero SW/page uncaught exceptions & zero live network leakage",
+      "passed": true,
+      "detail": ""
+    },
+    {
+      "suite": "C1:Clear",
+      "name": "App boots & renders mocked live weather without errors",
+      "passed": true,
+      "detail": ""
+    },
+    {
+      "suite": "C1:Clear",
+      "name": "Zero-Mojibake Live DOM Gate (clear baseline) \u2014 0 corrupted UTF-8 glyphs in document.body.innerText",
+      "passed": true,
+      "detail": "chars=3834"
+    },
+    {
+      "suite": "C1:Clear",
+      "name": "#data-staleness-banner exists and is HIDDEN on fresh (<15m) feeds",
+      "passed": true,
+      "detail": "{\"exists\": true, \"hiddenAttr\": true, \"hasHiddenClass\": true, \"display\": \"none\", \"visible\": false}"
+    },
+    {
+      "suite": "C1:Viewport:Desktop",
+      "name": "Zero horizontal overflow across all 4 tabs at 1280x800",
+      "passed": true,
+      "detail": ""
+    },
+    {
+      "suite": "C1:Viewport:Mobile430",
+      "name": "Zero horizontal overflow across all 4 tabs at 430x932",
+      "passed": true,
+      "detail": ""
+    },
+    {
+      "suite": "C1:Viewport:Mobile430",
+      "name": "Primary mobile touch targets >= 40px at 430x932",
+      "passed": true,
+      "detail": ""
+    },
+    {
+      "suite": "C1:Viewport:Mobile390",
+      "name": "Zero horizontal overflow across all 4 tabs at 390x844",
+      "passed": true,
+      "detail": ""
+    },
+    {
+      "suite": "C1:Viewport:Mobile390",
+      "name": "Primary mobile touch targets >= 40px at 390x844",
+      "passed": true,
+      "detail": ""
+    },
+    {
+      "suite": "C1:Viewport:Mobile390",
+      "name": "v1.6.3 Dashboard hero leads above the fold (#ios-install-banner demoted below hero)",
+      "passed": true,
+      "detail": "{\"hasHero\": true, \"heroTop\": 108, \"bannerTop\": 4367, \"bannerHidden\": false, \"bannerBelowHero\": true}"
+    },
+    {
+      "suite": "C1:Viewport:Mobile375",
+      "name": "Zero horizontal overflow across all 4 tabs at 375x812",
+      "passed": true,
+      "detail": ""
+    },
+    {
+      "suite": "C1:Viewport:Mobile375",
+      "name": "Primary mobile touch targets >= 40px at 375x812",
+      "passed": true,
+      "detail": ""
+    },
+    {
+      "suite": "C1:Viewport:Mobile375",
+      "name": "Regression #41-8: iOS search input >=16px (no auto-zoom) & .btn-glass-* >=44px zero clipping on 375x812",
+      "passed": true,
+      "detail": "{\"inpFont\": 16, \"glassCount\": 1, \"badGlass\": []}"
+    },
+    {
+      "suite": "C1:Viewport:MobileLandscape",
+      "name": "Zero horizontal overflow across all 4 tabs at 844x390",
+      "passed": true,
+      "detail": ""
+    },
+    {
+      "suite": "C1:Viewport:MobileLandscape",
+      "name": "Primary mobile touch targets >= 40px at 844x390",
+      "passed": true,
+      "detail": ""
+    },
+    {
+      "suite": "C1:Clear",
+      "name": "Zero console errors, uncaught exceptions, or live network leaks during full E2E",
+      "passed": true,
+      "detail": ""
+    },
+    {
+      "suite": "C2:Staleness",
+      "name": "Stale Open-Meteo (>15m) renders #data-staleness-banner VISIBLE in live DOM",
+      "passed": true,
+      "detail": "{\"exists\": true, \"visible\": true, \"text\": \"\\u26a0\\n        \\n          Stale Weather Data (>15m)\\n          Stale weather data (>15 min): Open-Meteo (24m old, 12:43 PM CST) \\u2014 verify live radar before acting.\\n        \\n      \\n      Refresh\"}"
+    },
+    {
+      "suite": "C2:Staleness",
+      "name": "Refreshing fresh (<15m) data hides #data-staleness-banner",
+      "passed": true,
+      "detail": ""
+    },
+    {
+      "suite": "C2:Staleness",
+      "name": "Stale NEXRAD radar frame (>15m) renders #data-staleness-banner VISIBLE in live DOM",
+      "passed": true,
+      "detail": ""
+    },
+    {
+      "suite": "C3:Tornado",
+      "name": "Synthetic Tornado Warning fires modal, marks inside-polygon & critical ribbon",
+      "passed": true,
+      "detail": "{\"title\": \"Tornado Warning\", \"badge\": \"OBSERVED / PDS TORNADO\", \"body\": \"YOU ARE INSIDE THE WARNING POLYGON \\u2022 Tornado: OBSERVED \\u2022 Threat: CONSIDERABLE\\n\\nTornado Warning issued for Prentiss County MS until further notice\\n\\nTAKE COVER NOW! Move to an interior room on the lowest floor of a sturdy building.\", \"ribbonCritical\": true, \"badgeCount\": \"1\"}"
+    },
+    {
+      "suite": "C3:Tornado",
+      "name": "Alerts DOM keeps active Tornado Warning and purges expired/superseded warnings",
+      "passed": true,
+      "detail": ""
+    },
+    {
+      "suite": "C3:Tornado",
+      "name": "Tornado Warning fires EXACTLY ONCE across repeated refreshes (no duplicate popup)",
+      "passed": true,
+      "detail": ""
+    },
+    {
+      "suite": "C3:Tornado",
+      "name": "Second distinct CRITICAL warning fires cleanly (not shadow-blocked by #1)",
+      "passed": true,
+      "detail": "{\"title\": \"Tornado Warning\", \"badge\": \"TORNADO EMERGENCY\", \"body\": \"YOU ARE INSIDE THE WARNING POLYGON \\u2022 Tornado: OBSERVED \\u2022 Threat: CATASTROPHIC\\n\\nSECOND Tornado Warning \\u2014 Tornado Emergency for Booneville MS\\n\\nTAKE COVER NOW! Move to an interior room on the lowest floor of a sturdy building.\"}"
+    },
+    {
+      "suite": "C3:Tornado",
+      "name": "Expired Tornado Warning clears immediately from DOM, badge & critical ribbon",
+      "passed": true,
+      "detail": ""
+    },
+    {
+      "suite": "C4:Geolocation",
+      "name": "Graceful home fallback on PERMISSION_DENIED",
+      "passed": true,
+      "detail": "{\"loc\": \"Booneville, MS\", \"toast\": \"Weather, radar & severe intel updated\", \"spinning\": false}"
+    },
+    {
+      "suite": "C4:Geolocation",
+      "name": "Graceful home fallback on POSITION_UNAVAILABLE",
+      "passed": true,
+      "detail": "{\"loc\": \"Booneville, MS\", \"toast\": \"Weather, radar & severe intel updated\", \"spinning\": false}"
+    },
+    {
+      "suite": "C4:Geolocation",
+      "name": "Graceful home fallback on TIMEOUT",
+      "passed": true,
+      "detail": "{\"loc\": \"Booneville, MS\", \"toast\": \"Weather, radar & severe intel updated\", \"spinning\": false}"
+    },
+    {
+      "suite": "C4:Geolocation",
+      "name": "Graceful home fallback on MISSING_GEOLOCATION",
+      "passed": true,
+      "detail": "{\"loc\": \"Booneville, MS\", \"toast\": \"GPS unavailable on this browser \\u2014 using Booneville, MS.\", \"spinning\": false}"
+    },
+    {
+      "suite": "C6:RadarLoop",
+      "name": "Playing radar maintains <= 1 animation interval (no duplicate timers)",
+      "passed": true,
+      "detail": "intervals=1"
+    },
+    {
+      "suite": "C6:RadarLoop",
+      "name": "Background visibilitychange pauses radar animation (0 animation intervals)",
+      "passed": true,
+      "detail": "intervals=0"
+    },
+    {
+      "suite": "C6:RadarLoop",
+      "name": "Foreground visibilitychange resumes cleanly with exactly 1 interval (no zombie timers)",
+      "passed": true,
+      "detail": "intervals=1"
+    },
+    {
+      "suite": "C6:RadarLoop",
+      "name": "iOS Safari BFCache pagehide/pageshow(persisted=true) pauses & resumes with zero zombie intervals",
+      "passed": true,
+      "detail": "hidden_anim=0, resumed_anim=1, total_before=2, total_after=2"
+    },
+    {
+      "suite": "C5:Offline",
+      "name": "Connectivity drop mid-fetch causes zero uncaught exceptions or unhandled rejections",
+      "passed": true,
+      "detail": ""
+    },
+    {
+      "suite": "C5:Offline",
+      "name": "Offline refresh flags OFFLINE cleanly and preserves prior Updated timestamp honestly",
+      "passed": true,
+      "detail": "before='Updated 1:08 PM CST \u2022 Radar KGWX \u2022 v1.8.1' | after='OFFLINE \u2022 Updated 1:08 PM CST \u2022 Radar KGWX \u2022 v1.8.1'"
+    },
+    {
+      "suite": "C5:Slow3G",
+      "name": "App syncs cleanly under 500ms Slow-3G latency on mobile (0 errors, 0 leaks)",
+      "passed": true,
+      "detail": "synced=True, elapsed=6.01s, errs=0, exc=0, leaks=0"
+    },
+    {
+      "suite": "C7:iOSUX",
+      "name": "Regression #41-7: Dismissing Tornado popup cancels pending 1.2s emergency speech briefing timer",
+      "passed": true,
+      "detail": "popup_open=True, speech_count=0"
+    },
+    {
+      "suite": "C7:iOSUX",
+      "name": "Regression #41-7: Keyboard Enter on #location-picker-trigger opens location modal",
+      "passed": true,
+      "detail": ""
+    },
+    {
+      "suite": "C7:iOSUX",
+      "name": "Regression #41-7: switchActiveLocation clears previous location Tornado alerts with zero cross-location bleed",
+      "passed": true,
+      "detail": "search_ready=True, switched_clean=True"
+    },
+    {
+      "suite": "C7:iOSUX",
+      "name": "Regression #41-7: Settings sliders (#set-tot-lead, #set-freeze-slider) stay connected in DOM during iOS touch input",
+      "passed": true,
+      "detail": "{\"found\": true, \"totStillConnected\": true, \"frzStillConnected\": true}"
+    },
+    {
+      "suite": "C8:RadarInspect",
+      "name": "Upgraded Broadcast Obsidian Dashboard renders SVG gauges & telemetry meters with 0 overflow",
+      "passed": true,
+      "detail": "{\"hasHero\": true, \"svgs\": 35, \"meters\": 16, \"overflow\": false}"
+    },
+    {
+      "suite": "C8:RadarInspect",
+      "name": "Radar map initializes cleanly under rich multi-system weather scenario",
+      "passed": true,
+      "detail": ""
+    },
+    {
+      "suite": "C8:RadarInspect",
+      "name": "v1.6.3 Radar Cockpit removes redundant left quick-flip rail & uses 20..65+ dBZ broadcast legend",
+      "passed": true,
+      "detail": "{\"quickFlipRemoved\": true, \"legendText\": \"20355065+ dBZ\", \"has20Dbz\": true, \"hasLegacy12Dbz\": false, \"overflow\": false}"
+    },
+    {
+      "suite": "C8:RadarInspect",
+      "name": "Clicking Storm Cell opens #radar-inspect-sheet with dBZ, TVS, Hail/VIL & TOT metadata (0 overflow)",
+      "passed": true,
+      "detail": "{\"title\": \"Storm Cell K4 (KGWX)\", \"sub\": \"Scan 1:06 PM CST \\u2022 5.0 mi SW\", \"body\": \"\\n      Warning (1)WatchMCDSPC OutlookCell K4Point Intel\\n      \\n        TORNADO TVS\\n        \\n        \\n        Hail 1.75\\\"\\n        \\n      \\n      \\n    \\n      \\n     \", \"overflow\": false}"
+    },
+    {
+      "suite": "C8:RadarInspect",
+      "name": "Clicking NWS Tornado Warning opens rich Warning Inspector + >=44px multi-system switcher pills",
+      "passed": true,
+      "detail": "{\"title\": \"Tornado Warning\", \"pillCount\": 6, \"pills\": [{\"sys\": \"alert\", \"text\": \"Warning (1)\", \"w\": 88, \"h\": 44}, {\"sys\": \"watch\", \"text\": \"Watch\", \"w\": 61, \"h\": 44}, {\"sys\": \"mcd\", \"text\": \"MCD\", \"w\": 54, \"h\": 44}, {\"sys\": \"outlook\", \"text\": \"SPC Outlook\", \"w\": 94, \"h\": 44}, {\"sys\": \"cell\", \"text\": \"Cell K4\", \"w\": 64, \"h\": 44}, {\"sys\": \"point\", \"text\": \"Point Intel\", \"w\": 82, \"h\": 44}]}"
+    },
+    {
+      "suite": "C8:RadarInspect",
+      "name": "Multi-system switcher pills cleanly flip between Watch, MCD, SPC Outlook & Point Intel",
+      "passed": true,
+      "detail": "{\"watch\": \"PDS Tornado Watch #412\", \"mcd\": \"SPC Mesoscale Discussion #1984\", \"outlook\": \"SPC Day 1 Categorical \\u2014 MDT (4/5)\", \"point\": \"Radar Point Intelligence\"}"
+    },
+    {
+      "suite": "C8:RadarInspect",
+      "name": "Open-map radar tap opens Point Intel with coordinates, nearest storm cell & synoptic CAPE/Shear",
+      "passed": true,
+      "detail": "{\"title\": \"Radar Point Intelligence\", \"sub\": \"32.500\\u00b0N, 86.000\\u00b0W \\u2022 209.9 mi SE of Booneville, MS\", \"body\": \"\\n      Cell K4Point Intel\\n      Active Weather Systems at This Point\\n      \\u2713 No Active Warnings, Watches, or MCDs Covering This Point\\n\\n      Nearest Tracked Sto\"}"
+    },
+    {
+      "suite": "C8:RadarInspect",
+      "name": "Zero console errors, uncaught exceptions, or live network leaks during radar inspection E2E",
+      "passed": true,
+      "detail": ""
+    },
+    {
+      "suite": "C9:OTA_Clutter",
+      "name": "Boot strips transient _upd query param via history.replaceState while preserving path & other params",
+      "passed": true,
+      "detail": "{\"search\": \"?foo=1\", \"href\": \"http://127.0.0.1:61407/?foo=1\"}"
+    },
+    {
+      "suite": "C9:OTA_Clutter",
+      "name": "OTA E2E: versionCode=16 keeps #update-banner hidden (zero false update loop)",
+      "passed": true,
+      "detail": "hidden=True"
+    },
+    {
+      "suite": "C9:OTA_Clutter",
+      "name": "OTA E2E: versionCode=15 keeps #update-banner hidden (UP_TO_DATE)",
+      "passed": true,
+      "detail": "hidden=True"
+    },
+    {
+      "suite": "C9:OTA_Clutter",
+      "name": "OTA E2E: versionCode=17 surfaces #update-banner cleanly (Tempest v1.8.2 Ready)",
+      "passed": true,
+      "detail": ""
+    },
+    {
+      "suite": "C9:OTA_Clutter",
+      "name": "OTA E2E: returning to versionCode=16 re-hides #update-banner cleanly",
+      "passed": true,
+      "detail": ""
+    },
+    {
+      "suite": "C9:OTA_Clutter",
+      "name": "Radar E2E: CONUS_MOSAIC registers tempest-clean protocol, wraps IEM tiles & sets raster-resampling: linear",
+      "passed": true,
+      "detail": "{\"hasProtocol\": true, \"tileUrl\": \"tempest-clean://https://mesonet.agron.iastate.edu/cache/tile.py/1.0.0/nexrad-n0q-900913-m45m/{z}/{x}/{y}.png\", \"resampling\": \"linear\"}"
+    },
+    {
+      "suite": "C9:OTA_Clutter",
+      "name": "Radar E2E: single-site N0B reflectivity uses tempest-clean:// protocol",
+      "passed": true,
+      "detail": ""
+    },
+    {
+      "suite": "C9:OTA_Clutter",
+      "name": "Radar E2E: Velocity N0G bypasses clutter filter (raw https://) while preserving linear resampling",
+      "passed": true,
+      "detail": ""
+    },
+    {
+      "suite": "C9:OTA_Clutter",
+      "name": "Radar E2E: live tempest-clean protocol fetches mocked IEM tile (no-store) and returns valid PNG bytes",
+      "passed": true,
+      "detail": "{\"byteLength\": 88, \"isPng\": true, \"cacheControl\": \"no-store\"}"
+    },
+    {
+      "suite": "C9:OTA_Clutter",
+      "name": "Zero console errors, uncaught exceptions, or live network leaks during OTA & clutter E2E",
+      "passed": true,
+      "detail": ""
+    },
+    {
+      "suite": "C10:ProWinter",
+      "name": "#pro-winter-card displays 0.35\" glaze/snow totals, .warm-nose-pill, 24 .ptype-seg bars, WSSI jump pills & HRRR/GFS/ECMWF/NWS spread",
+      "passed": true,
+      "detail": "{\"segCount\": 24, \"warmPill\": \"WARM NOSE 36\\u00b0F \\u00b7 PA 38 J/kg\", \"jumpBtns\": [\"1\", \"2\", \"3\", \"4\", \"19\", \"9\"], \"hasAllModels\": true}"
+    },
+    {
+      "suite": "C10:ProWinter",
+      "name": "Zero-Mojibake Live DOM Gate (winter_ice_storm) \u2014 0 corrupted UTF-8 glyphs in document.body.innerText",
+      "passed": true,
+      "detail": "chars=3951"
+    },
+    {
+      "suite": "C10:ProWinter",
+      "name": "Clicking [data-jump-wssi=\"19\"] jumps to Radar with #layer-wssi checked & tempest_wssi source populated",
+      "passed": true,
+      "detail": "{\"radarActive\": true, \"checked\": true, \"featureCount\": 1, \"firstColor\": \"#ef4444\", \"firstImpact\": \"MAJOR\"}"
+    },
+    {
+      "suite": "C10:ProWinter",
+      "name": "Zero horizontal overflow under winter_ice_storm at 320x568, 375x812, 390x844, 430x932 & 1280x800",
+      "passed": true,
+      "detail": ""
+    },
+    {
+      "suite": "C10:ProWinter",
+      "name": "Radar map tap inside Booneville WSSI polygon opens #radar-inspect-sheet with WPC WSSI MAJOR details (0 overflow)",
+      "passed": true,
+      "detail": "{\"title\": \"WPC Winter Storm Severity \\u2014 MAJOR\", \"sub\": \"Layer: Ice \\u2022 Ice Accumulation\", \"body\": \"\\n      Winter WSSIPoint Intel\\n      \\n        NOAA WPC WSSI (Ice)\\n        MAJOR\\n        COVERS YOUR LOCATION\\n      \\n      \\n    \\n      \\n        Hazard Severity Sc\", \"overflow\": false}"
+    },
+    {
+      "suite": "C10:ProWinter",
+      "name": "Zero console errors, uncaught exceptions, or live network leaks during Pro Winter E2E",
+      "passed": true,
+      "detail": ""
+    },
+    {
+      "suite": "C11:WarmGroundAndUtf8",
+      "name": "#pro-winter-card explains warm ground (45\u00b0F) melts falling flakes/flux with 0.0\" road accumulation",
+      "passed": true,
+      "detail": "{\"heroNums\": [\"0.0\\\"Roads & Grass\", \"0.00\\\"\"], \"sample\": \"Bourgouin Winter & Surface Suite WET FLAKES / RAIN (0.0\\\" ACCUM) Road / Bridge Surface: Will NOT stick (0cm 45\\u00b0F/6cm 48\\u00b0F warm ground, Tw 33.3\\u00b0F, daytime sun): 0.2\\\" consensus aloft (models up to 0.4\\\") melts on contact \\u2014 wet roads only (0.0\\\" accum). 72h Sticking\"}"
+    },
+    {
+      "suite": "C11:WarmGroundAndUtf8",
+      "name": "#pro-winter-card does NOT claim spurious 'Thaw >=34\u00b0F' when 0h<=32\u00b0F (reports above freezing)",
+      "passed": true,
+      "detail": "{\"sample\": \"w raw aloft snow; NWS & Sticking tile reflect actual ground accumulation NWS 0.2\\\" sn \\u2022 0.00\\\" ice Min 38\\u00b0F HRRR 0.3\\\" sn \\u2022 0.00\\\" ice Min 34\\u00b0F NBM 0.1\\\" sn \\u2022 0.00\\\" ice Min 35\\u00b0F ECMWF 0.4\\\" sn \\u2022 0.00\\\" ice Min 34\\u00b0F GFS 0.1\\\" sn \\u2022 0.00\\\" ice Min 34\\u00b0F\"}"
+    },
+    {
+      "suite": "C11:WarmGroundAndUtf8",
+      "name": "#pro-winter-card has 0 .thermal-cell.warm-nose elements and 0 .warm-nose-pill on 49\u00b0F mild surface",
+      "passed": true,
+      "detail": "{\"warmCells\": 0, \"warmPills\": 0}"
+    },
+    {
+      "suite": "C11:WarmGroundAndUtf8",
+      "name": "Warm-ground non-accumulating 0.2\" flux triggers zero spurious emergency popup modal",
+      "passed": true,
+      "detail": "popupHidden=True"
+    },
+    {
+      "suite": "C11:WarmGroundAndUtf8",
+      "name": "Zero-Mojibake Live DOM Gate (winter_warm_ground) \u2014 0 corrupted UTF-8 glyphs in document.body.innerText",
+      "passed": true,
+      "detail": "chars=4248"
+    },
+    {
+      "suite": "C11:WarmGroundAndUtf8",
+      "name": "Zero horizontal overflow under winter_warm_ground across 320x568..1280x800",
+      "passed": true,
+      "detail": ""
+    },
+    {
+      "suite": "C11:WarmGroundAndUtf8",
+      "name": "Zero console errors, uncaught exceptions, or live network leaks during C11 warm-ground E2E",
+      "passed": true,
+      "detail": ""
+    },
+    {
+      "suite": "C12:v180Parity",
+      "name": "Dashboard renders Hyper-Local NWS MEG (97,47) anchor, 5-model #consensus-card, Model Init UTC+Local banner, WoFS Standby & verbatim NSSL attribution",
+      "passed": true,
+      "detail": "{\"anchorTxt\": \"NWS MEG (97,47) \\u00b7 Prentiss Co. \\u00b7 479 ft \\u00b7 KCRX 18 mi\", \"hasConsensus\": true, \"has5Models\": true, \"timingTxt\": \"MODEL GUIDANCE\\n        HRRR 3km Init: 18:00 UTC (12:00 PM CST) \\u00b7 Valid: 19:00 UTC (1:00 PM CST) [F01]\", \"hasUtcAndValid\": true, \"wofsTxt\": \"NSSL Cb-WoFS Experimental Storm-Scale\\n          WOFS STANDBY\\n        \\n        WoFS Standby \\u2014 Experimental NSSL runs operate select severe days 17:00\\u201303:00 UTC. Active 24/7 storm-scale guidance: Operational HRRR 3 km + NBM + SPC.\\n        \\n          Launch WoFS Sheet\\n          Open in NSSL Viewer \\u2197\\n        \\n        WoFS data courtesy of the National Severe Storms Laboratory using federal funding.\", \"wofsHref\": \"https://cbwofs.nssl.noaa.gov/forecast\", \"hasVerbatimAttr\": true, \"hasStandby\": true}"
+    },
+    {
+      "suite": "C12:v180Parity",
+      "name": "WoFS Viewer modal opens with X-Frame-Options fallback CTA, exact lowercase /forecast URL, unclipped insets & verbatim NSSL attribution (0 overflow)",
+      "passed": true,
+      "detail": "{\"visible\": true, \"href\": \"https://cbwofs.nssl.noaa.gov/forecast\", \"iframeSrc\": \"https://cbwofs.nssl.noaa.gov/forecast\", \"hasFallbackCopy\": true, \"hasVerbatimAttr\": true, \"closeInsetOk\": true, \"attrInsetOk\": true, \"overflow\": false}"
+    },
+    {
+      "suite": "C12:v180Parity",
+      "name": "Switching Booneville -> Denver triggers >1.0 km cache purge, updates anchor to NWS BOU & formats clocks strictly in MST/MDT (never CST)",
+      "passed": true,
+      "detail": "{\"loc\": \"Denver, Colorado\", \"sub\": \"Updated 12:09 PM MST \\u2022 Radar KFTG \\u2022 v1.8.1\", \"anchor\": \"\\n        \\n        NWS BOU (62,60) \\u00b7 Denver Co. \\u00b7 5,279 ft \\u00b7 KDEN 19 mi\\n        \\n      \"}"
+    },
+    {
+      "suite": "C12:v180Parity",
+      "name": "Zero horizontal overflow across 320x568..1280x800 on v1.8.0 Dashboard (Hero Anchor, 5-Model Consensus, WoFS Engine, Bourgouin Winter)",
+      "passed": true,
+      "detail": ""
+    },
+    {
+      "suite": "C12:v180Parity",
+      "name": "Consensus .aw-hazard-k labels (incl. FOG/VIS) stay strictly single-line nowrap at Desktop 1280x800",
+      "passed": true,
+      "detail": ""
+    },
+    {
+      "suite": "C12:v180Parity",
+      "name": "Zero-Mojibake Live DOM Gate (v1.8.0 Denver) \u2014 0 corrupted UTF-8 glyphs in document.body.innerText",
+      "passed": true,
+      "detail": "chars=3832"
+    },
+    {
+      "suite": "C12:v180Parity",
+      "name": "Zero console errors, uncaught exceptions, or live network leaks during C12 v1.8.0 parity E2E",
+      "passed": true,
+      "detail": ""
+    }
+  ]
+}
