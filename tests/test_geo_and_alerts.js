@@ -831,5 +831,35 @@ describe('Unit Conversions & Exact Hand-Calculated Severe-Weather Math (@alert-a
     assertNoNaNDeep(emptyStale, 'emptyStale');
     assertEqual(emptyStale.isStaleHourlyIndex, true, '10h-old hourly slot flags isStaleHourlyIndex=true');
     assertEqual(emptyStale.level, 'low', 'NaN/Infinity inputs degrade safely to level=low');
+
+    // 6. Live Corinth backing-wind spike (CAPE=750, Td=59.2, 10m=12kt@234, 850=41kt@251, 500=91kt@223 -> SRH=0, STP=0.0) MUST NOT say Primed
+    const backing750 = analyzers.analyzeEnvironment(
+      {
+        hourly_units: { wind_speed_10m: 'mp/h', temperature_2m: '°F' },
+        hourly: {
+          time: [0, 1, 2, 3].map((h) => new Date(nowMs + h * 3600000).toISOString()),
+          cape: [70, 80, 750, 120],
+          convective_inhibition: [-15, -15, -15, -15],
+          temperature_2m: [65, 65, 65, 60],
+          dew_point_2m: [58.5, 59.2, 59.2, 52.8],
+          temperature_700hPa: [32, 32, 32, 32],
+          temperature_500hPa: [2, 2, 2, 2],
+          geopotential_height_700hPa: [3050, 3050, 3050, 3050],
+          geopotential_height_500hPa: [5650, 5650, 5650, 5650],
+          wind_speed_10m: [21.9, 15.6, 14.0, 18.1],
+          wind_direction_10m: [187, 202, 234, 263],
+          wind_speed_850hPa: [62.1, 58.5, 47.2, 47.0],
+          wind_direction_850hPa: [216, 225, 251, 259],
+          wind_speed_500hPa: [97.6, 85.5, 104.7, 97.0],
+          wind_direction_500hPa: [230, 224, 223, 229]
+        }
+      },
+      { tempF: 65, dewpointF: 59, windMph: 14, windDirDeg: 234, pressureTrend3h: -1.5 },
+      0,
+      { nowMs, multiDaySpc: { day1Category: 'NONE', day1TornadoProb: 'NONE', localWatches: [] } }
+    );
+    assert(backing750.regime !== 'Tornado Environment Primed', `Backing winds (SRH=0, STP=0) with CAPE=750 must NOT say Primed, got ${backing750.regime}`);
+    assert(backing750.hazards.tornado.rank <= 1, `Backing winds (SRH=0, STP=0) tornado rank must stay <= 1, got ${backing750.hazards.tornado.rank}`);
+    assert(backing750.level !== 'high', `Backing winds (SRH=0, STP=0) must NOT elevate to level=high, got ${backing750.level}`);
   });
 });

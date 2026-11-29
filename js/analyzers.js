@@ -1826,7 +1826,10 @@ export function analyzeEnvironment(openMeteo, current = {}, mcdCount = 0, option
 
     // Co-located HSLC & >500 J/kg High-Shear Supercell flags (prevent cross-hour shear/CAPE stitching)
     const isSlotHslc = cape >= 100 && cape <= 500 && lowShearKt >= 25 && deepShearKt >= 35 && dewF >= 58;
-    const isSlotHighShearSupercell = (cape > 500 && deepShearKt >= 35 && lowShearKt >= 20 && dewF >= 58) || scp >= 3.0 || stp >= 1.0;
+    const isSlotHighShearSupercell = (
+      cape > 500 && deepShearKt >= 35 && lowShearKt >= 20 && dewF >= 58
+      && srh0to1 >= 150 && (stp >= 0.8 || scp >= 3.0)
+    ) || scp >= 4.0 || stp >= 1.0;
 
     const slotMs = parseUtcTimestampMs(hourly.time?.[safeIdx], offsetOpts) ?? (nowMs + Math.max(0, relHr) * 3600000);
     const compositeRank = stp * 3.0 + scp * 0.65 + ship * 1.6 + ehi0to1Km * 1.2 + (cape >= 200 ? (shear0to3KmKt >= 35 ? 1.2 : 0) : 0);
@@ -1976,11 +1979,10 @@ export function analyzeEnvironment(openMeteo, current = {}, mcdCount = 0, option
   const anySlotHighCapSupercell = samples.some((s) => s.isSlotHighShearSupercell);
   const isHslc = hasInstability && peakCape12h >= 100 && peakCape12h <= 500 && anySlotHslc;
 
-  // Strong moisture + shear + CAPE (>500 J/kg) supercell setup
+  // Strong moisture + shear + CAPE (>500 J/kg) + real cyclonic rotation (SRH/STP/SCP) supercell setup
   const isSupercellSetup = hasInstability && (
     anySlotHighCapSupercell ||
-    (peakCape12h > 500 && peakBulkShearKt >= 35 && peakLowLevelShearKt >= 20 && effDewF >= 58) ||
-    peakScp12h >= 3.0 ||
+    peakScp12h >= 4.0 ||
     peakStp12h >= 1.0
   );
 
@@ -2006,7 +2008,7 @@ export function analyzeEnvironment(openMeteo, current = {}, mcdCount = 0, option
   if (hasPdsTorWatch || peakStp12h >= 4.0 || peakEhi0to1_12h >= 3.0 || (spcTor.pct >= 15 && spcTor.cigRank >= 1) || spcTor.cigRank >= 2) {
     torRank = 4;
     torDetail = hasPdsTorWatch ? 'PDS Tornado Watch Active' : `Peak STP ${peakStp12h} · EHI ${peakEhi0to1_12h} · SRH ${peakSrh0to1_12h}`;
-  } else if (hasTorWatch || (peakCape12h > 500 && (peakStp12h >= 1.5 || isSupercellSetup)) || spcTor.pct >= 10 || spcTor.cigRank >= 1) {
+  } else if (hasTorWatch || (peakCape12h > 500 && (peakStp12h >= 1.5 || (isSupercellSetup && peakSrh0to1_12h >= 150))) || spcTor.pct >= 10 || spcTor.cigRank >= 1) {
     torRank = 3;
     torDetail = hasTorWatch ? 'Tornado Watch Active' : `Peak STP ${peakStp12h} · SRH ${peakSrh0to1_12h} m²/s²`;
   } else if (peakStp12h >= 0.5 || isHslc || spcTor.pct >= 5 || (hasInstability && peakSrh0to1_12h >= 150 && peakBulkShearKt >= 35)) {
@@ -2061,13 +2063,13 @@ export function analyzeEnvironment(openMeteo, current = {}, mcdCount = 0, option
   let level = 'low';
 
   if (hasInstability) {
-    if (hasPdsTorWatch || spcRank >= 5 || peakStp12h >= 3.0 || (score >= 12 && peakCape12h >= 1500)) {
+    if (hasPdsTorWatch || spcRank >= 5 || peakStp12h >= 3.0 || (score >= 12 && peakCape12h >= 1500 && (peakSrh0to1_12h >= 150 || peakStp12h >= 1.0))) {
       regime = 'High-End Severe / Outbreak';
       level = 'high';
     } else if (hasTorWatch || (peakCape12h > 500 && isSupercellSetup)) {
       regime = 'Tornado Environment Primed';
       level = 'high';
-    } else if (hasSvrWatch || spcRank >= 4 || (peakCape12h > 500 && (score >= 9 || maxHazardRank >= 3))) {
+    } else if (hasSvrWatch || spcRank >= 4 || (peakCape12h > 500 && (peakSrh0to1_12h >= 150 || peakShip12h >= 1.2 || peakStp12h >= 1.0) && (score >= 9 || maxHazardRank >= 3))) {
       regime = 'Supercell Favorable';
       level = 'high';
     } else if (isHslc) {

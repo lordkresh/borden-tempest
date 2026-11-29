@@ -1,7 +1,7 @@
 {
-  "versionCode": 16,
-  "versionName": "1.8.1",
+  "versionCode": 17,
+  "versionName": "1.8.2",
   "platform": "iOS / Web PWA",
-  "publishedAt": "2026-11-29T19:05:00Z",
-  "releaseNotes": "Tempest v1.8.1 (by J. Borden): Live HSLC severe-weather audit & performance hardening — calibrates 100–500 J/kg high-shear setups to Conditional / HSLC (reserving Primed for CAPE > 500 J/kg or Tornado Watch), eliminates cross-hour shear/CAPE stitching, adds IN_FLIGHT request deduplication, 4xx fail-fast, SPC Day-1 polygon & N0S/NOAA OpenGeo WMS radar fallbacks, pooled tile clutter filtering, and O(1) radar loop playback."
+  "publishedAt": "2026-11-29T19:20:00Z",
+  "releaseNotes": "Tempest v1.8.2 (by J. Borden): Storm-Scale SRH/STP Rotation Gating — prevents straight-line/backing-wind speed shear (0 SRH / 0.0 STP) from triggering Tornado Environment Primed or HIGH tornado risk when CAPE > 500 J/kg lacks cyclonic helicity, completing full 1:1 parity with Android v1.6.4."
 }

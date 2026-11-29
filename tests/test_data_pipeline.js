@@ -532,7 +532,7 @@ describe('Data Pipeline & Network Resilience (@data-auditor)', () => {
       }
     });
     try {
-      await withMockFetch(async () => jsonResponse({ versionCode: 16, versionName: '1.8.1' }), async () => {
+      await withMockFetch(async () => jsonResponse({ versionCode: 17, versionName: '1.8.2' }), async () => {
         await updater.init(() => {});
         await updater.init(() => {});
         await updater.init(() => {});
@@ -641,7 +641,7 @@ describe('Data Pipeline & Network Resilience (@data-auditor)', () => {
       if (tries === 1) {
         return new Response('Busy', { status: 503, headers: { 'Retry-After': '0' } });
       }
-      return jsonResponse({ versionCode: 16, versionName: '1.8.1', publishedAt: '2026-11-29T19:05:00Z' });
+      return jsonResponse({ versionCode: 17, versionName: '1.8.2', publishedAt: '2026-11-29T19:20:00Z' });
     }, async () => {
       const r = await updater.checkForUpdates(true, { force: true, maxRetries: 2, retryBaseDelayMs: 5 });
       assertEqual(r.status, 'UP_TO_DATE', 'Should recover after 503 with Retry-After');
@@ -694,7 +694,7 @@ describe('Data Pipeline & Network Resilience (@data-auditor)', () => {
     }
   });
 
-  test('v1.8.1 OTA Zero-Loop Proof: versionCode 16 (with stale registration.waiting) & 15 return UP_TO_DATE; versionCode 17 returns UPDATE_AVAILABLE; applyUpdateNow waits for installing -> SKIP_WAITING -> controllerchange', async () => {
+  test('v1.8.2 OTA Zero-Loop Proof: versionCode 17 (with stale registration.waiting) & 16 return UP_TO_DATE; versionCode 18 returns UPDATE_AVAILABLE; applyUpdateNow waits for installing -> SKIP_WAITING -> controllerchange', async () => {
     const prevInited = updater._initialized;
     const prevReg = updater.registration;
     const prevAvail = updater.updateAvailable;
@@ -723,14 +723,14 @@ describe('Data Pipeline & Network Resilience (@data-auditor)', () => {
     };
 
     try {
-      // 1. Same version (versionCode: 16) with non-null stale registration.waiting -> MUST be UP_TO_DATE (zero loop!)
+      // 1. Same version (versionCode: 17) with non-null stale registration.waiting -> MUST be UP_TO_DATE (zero loop!)
       await withMockFetch(
-        async () => jsonResponse({ versionCode: 16, versionName: '1.8.1', publishedAt: '2026-11-29T19:05:00Z' }),
+        async () => jsonResponse({ versionCode: 17, versionName: '1.8.2', publishedAt: '2026-11-29T19:20:00Z' }),
         async () => {
-          const r16 = await updater.checkForUpdates(true, { force: true, maxRetries: 0 });
-          assertEqual(r16.status, 'UP_TO_DATE', 'versionCode 16 must return UP_TO_DATE even when registration.waiting is non-null');
-          assertEqual(updater.updateAvailable, false, 'updateAvailable must stay false for versionCode 16');
-          assertEqual(notifyCount, 0, 'onUpdateFound must NOT fire for versionCode 16');
+          const r17 = await updater.checkForUpdates(true, { force: true, maxRetries: 0 });
+          assertEqual(r17.status, 'UP_TO_DATE', 'versionCode 17 must return UP_TO_DATE even when registration.waiting is non-null');
+          assertEqual(updater.updateAvailable, false, 'updateAvailable must stay false for versionCode 17');
+          assertEqual(notifyCount, 0, 'onUpdateFound must NOT fire for versionCode 17');
           assert(
             skipMessages.some((m) => m && m.type === 'SKIP_WAITING'),
             'Stale same-version registration.waiting should be quietly activated via SKIP_WAITING'
@@ -738,26 +738,26 @@ describe('Data Pipeline & Network Resilience (@data-auditor)', () => {
         }
       );
 
-      // 2. Older version (versionCode: 15) with non-null registration.waiting -> MUST be UP_TO_DATE
+      // 2. Older version (versionCode: 16) with non-null registration.waiting -> MUST be UP_TO_DATE
       await withMockFetch(
-        async () => jsonResponse({ versionCode: 15, versionName: '1.8.0', publishedAt: '2026-11-26T01:00:00Z' }),
+        async () => jsonResponse({ versionCode: 16, versionName: '1.8.1', publishedAt: '2026-11-29T19:05:00Z' }),
         async () => {
-          const r15 = await updater.checkForUpdates(true, { force: true, maxRetries: 0 });
-          assertEqual(r15.status, 'UP_TO_DATE', 'versionCode 15 must return UP_TO_DATE');
-          assertEqual(updater.updateAvailable, false, 'updateAvailable must stay false for versionCode 15');
-          assertEqual(notifyCount, 0, 'onUpdateFound must NOT fire for versionCode 15');
+          const r16 = await updater.checkForUpdates(true, { force: true, maxRetries: 0 });
+          assertEqual(r16.status, 'UP_TO_DATE', 'versionCode 16 must return UP_TO_DATE');
+          assertEqual(updater.updateAvailable, false, 'updateAvailable must stay false for versionCode 16');
+          assertEqual(notifyCount, 0, 'onUpdateFound must NOT fire for versionCode 16');
         }
       );
 
-      // 3. Newer version (versionCode: 17) -> MUST be UPDATE_AVAILABLE
+      // 3. Newer version (versionCode: 18) -> MUST be UPDATE_AVAILABLE
       await withMockFetch(
-        async () => jsonResponse({ versionCode: 17, versionName: '1.8.2', publishedAt: '2026-11-30T12:00:00Z' }),
+        async () => jsonResponse({ versionCode: 18, versionName: '1.8.3', publishedAt: '2026-11-30T12:00:00Z' }),
         async () => {
-          const r17 = await updater.checkForUpdates(true, { force: true, maxRetries: 0 });
-          assertEqual(r17.status, 'UPDATE_AVAILABLE', 'versionCode 17 must return UPDATE_AVAILABLE');
-          assertEqual(updater.updateAvailable, true, 'updateAvailable must become true for versionCode 17');
-          assertEqual(notifyCount, 1, 'onUpdateFound must fire once for versionCode 17');
-          assertEqual(Number(lastNotifiedManifest?.versionCode), 17, 'onUpdateFound receives versionCode 17 manifest');
+          const r18 = await updater.checkForUpdates(true, { force: true, maxRetries: 0 });
+          assertEqual(r18.status, 'UPDATE_AVAILABLE', 'versionCode 18 must return UPDATE_AVAILABLE');
+          assertEqual(updater.updateAvailable, true, 'updateAvailable must become true for versionCode 18');
+          assertEqual(notifyCount, 1, 'onUpdateFound must fire once for versionCode 18');
+          assertEqual(Number(lastNotifiedManifest?.versionCode), 18, 'onUpdateFound receives versionCode 18 manifest');
         }
       );
 

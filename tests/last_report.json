@@ -162,7 +162,7 @@
     },
     {
       "suite": "A:Unit:Data Pipeline & Network Resilience (@data-auditor)",
-      "name": "v1.8.1 OTA Zero-Loop Proof: versionCode 16 (with stale registration.waiting) & 15 return UP_TO_DATE; versionCode 17 returns UPDATE_AVAILABLE; applyUpdateNow waits for installing -> SKIP_WAITING -> controllerchange",
+      "name": "v1.8.2 OTA Zero-Loop Proof: versionCode 17 (with stale registration.waiting) & 16 return UP_TO_DATE; versionCode 18 returns UPDATE_AVAILABLE; applyUpdateNow waits for installing -> SKIP_WAITING -> controllerchange",
       "passed": true,
       "detail": ""
     },
@@ -420,9 +420,9 @@
     },
     {
       "suite": "B:PWA",
-      "name": "Version consistency v1.8.1 / versionCode=16 / borden-tempest-v1.8.1-b16, SW no-cache shell revalidation & readyState cold-boot guard",
+      "name": "Version consistency v1.8.2 / versionCode=17 / borden-tempest-v1.8.2-b17, SW no-cache shell revalidation & readyState cold-boot guard",
       "passed": true,
-      "detail": "version.json=1.8.1/b16"
+      "detail": "version.json=1.8.2/b17"
     },
     {
       "suite": "B:Compliance",
@@ -446,7 +446,7 @@
       "suite": "B:SW",
       "name": "Service Worker registers & activates cleanly",
       "passed": true,
-      "detail": "{\"supported\": true, \"scope\": \"http://127.0.0.1:61407/\", \"activeState\": \"activated\", \"scriptURL\": \"http://127.0.0.1:61407/sw.js\"}"
+      "detail": "{\"supported\": true, \"scope\": \"http://127.0.0.1:63087/\", \"activeState\": \"activated\", \"scriptURL\": \"http://127.0.0.1:63087/sw.js\"}"
     },
     {
       "suite": "B:SW",
@@ -456,15 +456,15 @@
     },
     {
       "suite": "B:SW",
-      "name": "SW activate purges legacy caches (v1.5.0-b6..v1.8.0-b15) leaving v1.8.1-b16",
+      "name": "SW activate purges legacy caches (v1.5.0-b6..v1.8.1-b16) leaving v1.8.2-b17",
       "passed": true,
-      "detail": "keys=['borden-tempest-v1.8.1-b16']"
+      "detail": "keys=['borden-tempest-v1.8.2-b17']"
     },
     {
       "suite": "B:SW",
       "name": "Static app shell cached in versioned CacheStorage",
       "passed": true,
-      "detail": "caches=['borden-tempest-v1.8.1-b16'] entries=25"
+      "detail": "caches=['borden-tempest-v1.8.2-b17'] entries=25"
     },
     {
       "suite": "B:SW",
@@ -494,7 +494,7 @@
       "suite": "C1:Clear",
       "name": "Zero-Mojibake Live DOM Gate (clear baseline) \u2014 0 corrupted UTF-8 glyphs in document.body.innerText",
       "passed": true,
-      "detail": "chars=3834"
+      "detail": "chars=3833"
     },
     {
       "suite": "C1:Clear",
@@ -578,7 +578,7 @@
       "suite": "C2:Staleness",
       "name": "Stale Open-Meteo (>15m) renders #data-staleness-banner VISIBLE in live DOM",
       "passed": true,
-      "detail": "{\"exists\": true, \"visible\": true, \"text\": \"\\u26a0\\n        \\n          Stale Weather Data (>15m)\\n          Stale weather data (>15 min): Open-Meteo (24m old, 12:43 PM CST) \\u2014 verify live radar before acting.\\n        \\n      \\n      Refresh\"}"
+      "detail": "{\"exists\": true, \"visible\": true, \"text\": \"\\u26a0\\n        \\n          Stale Weather Data (>15m)\\n          Stale weather data (>15 min): Open-Meteo (24m old, 12:57 PM CST) \\u2014 verify live radar before acting.\\n        \\n      \\n      Refresh\"}"
     },
     {
       "suite": "C2:Staleness",
@@ -680,13 +680,13 @@
       "suite": "C5:Offline",
       "name": "Offline refresh flags OFFLINE cleanly and preserves prior Updated timestamp honestly",
       "passed": true,
-      "detail": "before='Updated 1:08 PM CST \u2022 Radar KGWX \u2022 v1.8.1' | after='OFFLINE \u2022 Updated 1:08 PM CST \u2022 Radar KGWX \u2022 v1.8.1'"
+      "detail": "before='Updated 1:22 PM CST \u2022 Radar KGWX \u2022 v1.8.2' | after='OFFLINE \u2022 Updated 1:22 PM CST \u2022 Radar KGWX \u2022 v1.8.2'"
     },
     {
       "suite": "C5:Slow3G",
       "name": "App syncs cleanly under 500ms Slow-3G latency on mobile (0 errors, 0 leaks)",
       "passed": true,
-      "detail": "synced=True, elapsed=6.01s, errs=0, exc=0, leaks=0"
+      "detail": "synced=True, elapsed=6.65s, errs=0, exc=0, leaks=0"
     },
     {
       "suite": "C7:iOSUX",
@@ -734,7 +734,7 @@
       "suite": "C8:RadarInspect",
       "name": "Clicking Storm Cell opens #radar-inspect-sheet with dBZ, TVS, Hail/VIL & TOT metadata (0 overflow)",
       "passed": true,
-      "detail": "{\"title\": \"Storm Cell K4 (KGWX)\", \"sub\": \"Scan 1:06 PM CST \\u2022 5.0 mi SW\", \"body\": \"\\n      Warning (1)WatchMCDSPC OutlookCell K4Point Intel\\n      \\n        TORNADO TVS\\n        \\n        \\n        Hail 1.75\\\"\\n        \\n      \\n      \\n    \\n      \\n     \", \"overflow\": false}"
+      "detail": "{\"title\": \"Storm Cell K4 (KGWX)\", \"sub\": \"Scan 1:20 PM CST \\u2022 5.0 mi SW\", \"body\": \"\\n      Warning (1)WatchMCDSPC OutlookCell K4Point Intel\\n      \\n        TORNADO TVS\\n        \\n        \\n        Hail 1.75\\\"\\n        \\n      \\n      \\n    \\n      \\n     \", \"overflow\": false}"
     },
     {
       "suite": "C8:RadarInspect",
@@ -764,29 +764,29 @@
       "suite": "C9:OTA_Clutter",
       "name": "Boot strips transient _upd query param via history.replaceState while preserving path & other params",
       "passed": true,
-      "detail": "{\"search\": \"?foo=1\", \"href\": \"http://127.0.0.1:61407/?foo=1\"}"
+      "detail": "{\"search\": \"?foo=1\", \"href\": \"http://127.0.0.1:63087/?foo=1\"}"
     },
     {
       "suite": "C9:OTA_Clutter",
-      "name": "OTA E2E: versionCode=16 keeps #update-banner hidden (zero false update loop)",
+      "name": "OTA E2E: versionCode=17 keeps #update-banner hidden (zero false update loop)",
       "passed": true,
       "detail": "hidden=True"
     },
     {
       "suite": "C9:OTA_Clutter",
-      "name": "OTA E2E: versionCode=15 keeps #update-banner hidden (UP_TO_DATE)",
+      "name": "OTA E2E: versionCode=16 keeps #update-banner hidden (UP_TO_DATE)",
       "passed": true,
       "detail": "hidden=True"
     },
     {
       "suite": "C9:OTA_Clutter",
-      "name": "OTA E2E: versionCode=17 surfaces #update-banner cleanly (Tempest v1.8.2 Ready)",
+      "name": "OTA E2E: versionCode=18 surfaces #update-banner cleanly (Tempest v1.8.3 Ready)",
       "passed": true,
       "detail": ""
     },
     {
       "suite": "C9:OTA_Clutter",
-      "name": "OTA E2E: returning to versionCode=16 re-hides #update-banner cleanly",
+      "name": "OTA E2E: returning to versionCode=17 re-hides #update-banner cleanly",
       "passed": true,
       "detail": ""
     },
@@ -830,7 +830,7 @@
       "suite": "C10:ProWinter",
       "name": "Zero-Mojibake Live DOM Gate (winter_ice_storm) \u2014 0 corrupted UTF-8 glyphs in document.body.innerText",
       "passed": true,
-      "detail": "chars=3951"
+      "detail": "chars=3950"
     },
     {
       "suite": "C10:ProWinter",
@@ -884,7 +884,7 @@
       "suite": "C11:WarmGroundAndUtf8",
       "name": "Zero-Mojibake Live DOM Gate (winter_warm_ground) \u2014 0 corrupted UTF-8 glyphs in document.body.innerText",
       "passed": true,
-      "detail": "chars=4248"
+      "detail": "chars=4247"
     },
     {
       "suite": "C11:WarmGroundAndUtf8",
@@ -914,7 +914,7 @@
       "suite": "C12:v180Parity",
       "name": "Switching Booneville -> Denver triggers >1.0 km cache purge, updates anchor to NWS BOU & formats clocks strictly in MST/MDT (never CST)",
       "passed": true,
-      "detail": "{\"loc\": \"Denver, Colorado\", \"sub\": \"Updated 12:09 PM MST \\u2022 Radar KFTG \\u2022 v1.8.1\", \"anchor\": \"\\n        \\n        NWS BOU (62,60) \\u00b7 Denver Co. \\u00b7 5,279 ft \\u00b7 KDEN 19 mi\\n        \\n      \"}"
+      "detail": "{\"loc\": \"Denver, Colorado\", \"sub\": \"Updated 12:23 PM MST \\u2022 Radar KFTG \\u2022 v1.8.2\", \"anchor\": \"\\n        \\n        NWS BOU (62,60) \\u00b7 Denver Co. \\u00b7 5,279 ft \\u00b7 KDEN 19 mi\\n        \\n      \"}"
     },
     {
       "suite": "C12:v180Parity",
@@ -932,7 +932,7 @@
       "suite": "C12:v180Parity",
       "name": "Zero-Mojibake Live DOM Gate (v1.8.0 Denver) \u2014 0 corrupted UTF-8 glyphs in document.body.innerText",
       "passed": true,
-      "detail": "chars=3832"
+      "detail": "chars=3831"
     },
     {
       "suite": "C12:v180Parity",

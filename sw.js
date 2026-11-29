@@ -1,4 +1,4 @@
-const CACHE_NAME = 'borden-tempest-v1.8.1-b16';
+const CACHE_NAME = 'borden-tempest-v1.8.2-b17';
 
 const SHELL_ASSETS = [
   './',
