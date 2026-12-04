@@ -316,12 +316,34 @@ async function cleanReflectivityTileBytes(rawBuf, signal = null) {
   }
 }
 
+const CLEAN_TILE_CACHE = new Map();
+const CLEAN_TILE_CACHE_MAX = 128;
+const CLEAN_TILE_CACHE_TTL_MS = 3 * 60 * 1000;
+
+export function clearCleanReflectivityTileCache() {
+  CLEAN_TILE_CACHE.clear();
+}
+
 async function handleCleanReflectivityTileRequest(params, abortController) {
   const rawUrl = String(params?.url || '');
   const prefix = `${CLEAN_PROTOCOL_NAME}://`;
   const httpsUrl = rawUrl.startsWith(prefix) ? rawUrl.slice(prefix.length) : rawUrl;
   if (!/^https?:\/\//i.test(httpsUrl)) {
     throw new Error('Invalid reflectivity tile URL');
+  }
+
+  const nowMs = Date.now();
+  const cached = CLEAN_TILE_CACHE.get(httpsUrl);
+  if (cached) {
+    if (nowMs - cached.ts < CLEAN_TILE_CACHE_TTL_MS) {
+      CLEAN_TILE_CACHE.delete(httpsUrl);
+      CLEAN_TILE_CACHE.set(httpsUrl, cached);
+      return {
+        data: cached.buf.slice(0),
+        cacheControl: 'no-store'
+      };
+    }
+    CLEAN_TILE_CACHE.delete(httpsUrl);
   }
 
   const signal = abortController?.signal ?? null;
@@ -335,6 +357,16 @@ async function handleCleanReflectivityTileRequest(params, abortController) {
   }
   const rawBuf = await resp.arrayBuffer();
   const cleanedBuf = await cleanReflectivityTileBytes(rawBuf, signal);
+  if (cleanedBuf && cleanedBuf !== rawBuf && cleanedBuf.byteLength > 0) {
+    if (CLEAN_TILE_CACHE.size >= CLEAN_TILE_CACHE_MAX) {
+      const oldestKey = CLEAN_TILE_CACHE.keys().next().value;
+      if (oldestKey !== undefined) CLEAN_TILE_CACHE.delete(oldestKey);
+    }
+    CLEAN_TILE_CACHE.set(httpsUrl, {
+      buf: cleanedBuf.slice(0),
+      ts: Date.now()
+    });
+  }
   return {
     data: cleanedBuf,
     cacheControl: 'no-store'

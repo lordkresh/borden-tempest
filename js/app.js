@@ -48,7 +48,7 @@ import {
 } from './analyzers.js';
 import { findNearestNexradStation, getStationsSortedByDistance } from './nexradStations.js';
 import { degToCompass, geometryCentroid, haversineKm, haversineMiles, initialBearingDeg, isPointInGeometry, isValidLatLon } from './geoMath.js';
-import { RadarMapController } from './radarMap.js';
+import { RadarMapController, clearCleanReflectivityTileCache } from './radarMap.js';
 import { SIREN_CATALOG, audioEngine } from './audio.js';
 import { APP_LOCAL_VERSION, updater } from './updater.js';
 
@@ -56,7 +56,7 @@ const STORAGE_KEY_SETTINGS = 'borden_tempest_ios_settings_v2';
 const STORAGE_KEY_LOCATIONS = 'borden_tempest_ios_locations_v1';
 const STORAGE_KEY_NOTIFIED = 'borden_tempest_ios_notified_v2';
 const STORAGE_KEY_SNAPSHOT = 'borden_tempest_ios_snapshot_v1';
-const EXPIRY_SWEEP_MS = 15000;
+const EXPIRY_SWEEP_MS = 30000;
 
 const DEFAULT_SETTINGS = {
   tornadoSoundId: 'tornado_siren_eas',
@@ -329,7 +329,7 @@ function escapeHtml(str) {
 
 /* ==================== SCREEN WAKE LOCK ==================== */
 async function syncWakeLock() {
-  const wantAwake = state.settings.keepScreenAwakeInStorm && state.isStormWatchActive && !document.hidden;
+  const wantAwake = state.settings.keepScreenAwakeInStorm && state.isStormWatchActive && !document.hidden && !state.isOffline;
   if (!('wakeLock' in navigator)) return;
 
   if (wantAwake && !state.wakeLockSentinel) {
@@ -418,6 +418,10 @@ function updateDataStalenessBanner(nowMs = Date.now()) {
 }
 
 function purgeExpiredAlerts(nowMs = Date.now()) {
+  if (!(state.localAlerts?.length || state.regionalAlerts?.length)) {
+    updateDataStalenessBanner(nowMs);
+    return false;
+  }
   const loc = state.activeLocation || getSavedHomeLocation();
   const prevLocalIds = (state.localAlerts || []).map((a) => a.canonicalId || a.id).join('|');
   const prevRegionalIds = (state.regionalAlerts || []).map((a) => a.canonicalId || a.id).join('|');
@@ -468,14 +472,14 @@ function evaluateStormWatchState() {
 
 function scheduleNextPoll() {
   clearPollTimer();
-  if (document.hidden) return;
+  if (document.hidden || (typeof navigator !== 'undefined' && navigator.onLine === false)) return;
   const intervalMs = (state.settings.adaptiveStormModeEnabled && state.isStormWatchActive)
-    ? 45000   // 45 seconds in Active Storm Watch
-    : 180000; // 3 minutes in normal weather
+    ? 60000   // 60 seconds in Active Storm Watch
+    : 300000; // 5 minutes in normal weather
 
   state.pollTimerId = setTimeout(() => {
     state.pollTimerId = null;
-    if (!document.hidden) {
+    if (!document.hidden && (typeof navigator === 'undefined' || navigator.onLine !== false)) {
       void refreshAllData(true);
     }
   }, intervalMs);
@@ -528,8 +532,9 @@ function handlePageVisible(isBFCacheRestore = false) {
   scheduleNextPoll();
   void syncWakeLock();
 
-  // Refresh immediately if returning after > 60s (or BFCache restore with stale/missing data)
-  if (!state.lastUpdated || Date.now() - state.lastUpdated.getTime() > 60000) {
+  // Refresh immediately if returning after > 60s (Storm Watch) / > 3m (Calm) or missing data
+  const resumeMinMs = state.isStormWatchActive ? 60000 : 180000;
+  if (!state.lastUpdated || Date.now() - state.lastUpdated.getTime() > resumeMinMs) {
     void refreshAllData(true);
   }
 }
@@ -1100,9 +1105,10 @@ function switchActiveLocation(newLoc, { fly = true } = {}) {
   state.selectedRadarSite = findNearestNexradStation(newLat, newLon).id;
 
   if (changed) {
-    // Invalidate any in-flight refresh, flush all weatherApi caches & persisted snapshot, and clear stale UI
+    // Invalidate any in-flight refresh, flush all weatherApi/tile caches & persisted snapshot, and clear stale UI
     state.refreshSeq += 1;
     clearWeatherApiCache();
+    clearCleanReflectivityTileCache();
     try {
       localStorage.removeItem(STORAGE_KEY_SNAPSHOT);
     } catch {
@@ -1160,6 +1166,9 @@ async function refreshAllData(silent = false) {
   state.isLoading = true;
   const reqSeq = ++state.refreshSeq;
   const force = !silent;
+  if (force) {
+    clearCleanReflectivityTileCache();
+  }
   const refBtn = document.getElementById('btn-refresh');
   if (!silent) refBtn?.classList.add('spinning');
 
@@ -1415,7 +1424,7 @@ function updateHeaderAndBadges() {
   const tz = activeTimeZone();
   const clock = state.lastUpdated ? formatLocalTime(state.lastUpdated, tz) : '--';
   const site = state.selectedRadarSite || findNearestNexradStation(loc.lat, loc.lon).id;
-  const watchTag = (state.settings.adaptiveStormModeEnabled && state.isStormWatchActive) ? '⚡ STORM WATCH (45s) • ' : '';
+  const watchTag = (state.settings.adaptiveStormModeEnabled && state.isStormWatchActive) ? '⚡ STORM WATCH (60s) • ' : '';
   const offlineTag = state.isOffline ? 'OFFLINE • ' : '';
   const approxTag = (state.isApproxFix && Number.isFinite(state.gpsAccuracyM)) ? `Approx GPS (±${Math.round(state.gpsAccuracyM)}m) • ` : '';
   const subEl = document.getElementById('header-status-sub');
@@ -3315,22 +3324,22 @@ function renderDashboard() {
       </div>
       <div class="metrics-grid" style="margin-top:8px;">
         <div class="metric-box">
-          <div class="metric-label">CAPE / CIN / LI</div>
+          <div class="metric-label">CAPE (12h Peak)</div>
           <div class="metric-value">${env.peakCape12h}</div>
-          <div class="metric-sub">CIN ${env.cinNow} · LI ${env.liftedIndexNow != null ? env.liftedIndexNow : '--'}</div>
+          <div class="metric-sub">Now ${Math.round(env.capeNow ?? 0)} · CIN ${(env.cinNow ?? 0) > 0 ? -Math.abs(env.cinNow) : (env.cinNow ?? 0)} · LI ${env.liftedIndexNow != null ? env.liftedIndexNow : '--'}</div>
           ${severityMeter(((env.peakCape12h ?? 0) / 3000) * 100, Math.abs(env.cinNow ?? 0) >= 200 ? '#facc15' : (env.peakCape12h ?? 0) >= 1500 ? '#f59e0b' : '#38bdf8')}
         </div>
         <div class="metric-box">
           <div class="metric-label">0–6 / 0–3 Shear</div>
-          <div class="metric-value">${env.bulkShear0to6KmKt} / ${env.shear0to3KmKt ?? 0} kt</div>
-          <div class="metric-sub">0–1 SRH ${env.srh0to1Km ?? 0} · Gust ${env.peakWindGust12hMph ?? 0} mph</div>
-          ${severityMeter(((env.bulkShear0to6KmKt ?? 0) / 60) * 100, (env.bulkShear0to6KmKt ?? 0) >= 40 ? '#d946ef' : '#38bdf8')}
+          <div class="metric-value">${env.peakBulkShearKt ?? env.bulkShear0to6KmKt} / ${env.peakShear0to3KmKt ?? env.shear0to3KmKt ?? 0} kt</div>
+          <div class="metric-sub">0–1 SRH ${env.peakSrh0to1_12h ?? env.srh0to1Km ?? 0} · Gust ${env.peakWindGust12hMph ?? 0} mph</div>
+          ${severityMeter((((env.peakBulkShearKt ?? env.bulkShear0to6KmKt ?? 0)) / 60) * 100, (env.peakBulkShearKt ?? env.bulkShear0to6KmKt ?? 0) >= 40 ? '#d946ef' : '#38bdf8')}
         </div>
         <div class="metric-box">
           <div class="metric-label">DCAPE / LCL / LR</div>
           <div class="metric-value">${env.peakDcape12h ?? env.dcapeProxy ?? 0}</div>
-          <div class="metric-sub">LCL ${env.lclMeters ?? '--'}m · LR ${env.lapseRate700to500 ?? 5.8}°/km</div>
-          ${severityMeter((((env.lapseRate700to500 ?? 5.8) - 4) / 5) * 100, (env.lapseRate700to500 ?? 5.8) >= 7.0 ? '#f59e0b' : '#10b981')}
+          <div class="metric-sub">LCL ${env.lclMeters ?? '--'}m · LR ${env.peakLapse12h ?? env.lapseRate700to500 ?? 5.8}°/km</div>
+          ${severityMeter((((env.peakLapse12h ?? env.lapseRate700to500 ?? 5.8) - 4) / 5) * 100, (env.peakLapse12h ?? env.lapseRate700to500 ?? 5.8) >= 7.0 ? '#f59e0b' : '#10b981')}
         </div>
       </div>
       <div class="hodograph-wrap">
@@ -3986,13 +3995,13 @@ function renderSettings() {
     <div class="card">
       <div class="card-header">
         <div class="card-title">${sectionIcon('shield')}Severe Protection Engine</div>
-        <span class="badge-${state.isStormWatchActive ? 'red' : 'green'}">${state.isStormWatchActive ? 'Active 45s Watch' : 'Standby 3m'}</span>
+        <span class="badge-${state.isStormWatchActive ? 'red' : 'green'}">${state.isStormWatchActive ? 'Active 60s Watch' : 'Standby 5m'}</span>
       </div>
 
       <div class="setting-item">
         <div class="setting-info">
-          <div class="setting-title">Adaptive Storm Watch Mode (45s Polling)</div>
-          <div class="setting-desc">Automatically accelerates radar, storm-cell &amp; NWS alert checks from 3 min to 45 sec during severe weather.</div>
+          <div class="setting-title">Adaptive Storm Watch Mode (60s Polling)</div>
+          <div class="setting-desc">Automatically accelerates radar, storm-cell &amp; NWS alert checks from 5 min to 60 sec during severe weather.</div>
         </div>
         <input type="checkbox" id="set-adaptive" ${s.adaptiveStormModeEnabled ? 'checked' : ''} />
       </div>

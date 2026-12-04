@@ -183,6 +183,15 @@ function convertVisibilityToMiles(val, unitLabel = 'm') {
   return mToMiles(n);
 }
 
+function convertHeightToMeters(val, unitLabel = 'm') {
+  const n = toFiniteNumber(val);
+  if (n === null) return null;
+  const u = normalizeUnitCode(unitLabel);
+  if (u.includes('ft') || u.includes('foot') || u.includes('feet')) return n * 0.3048;
+  if (u === 'km' || u.includes(':km')) return n * 1000;
+  return n;
+}
+
 function convertSnowfallToInches(val, unitLabel = 'inch') {
   const n = toFiniteNumber(val);
   if (n === null) return 0;
@@ -1489,7 +1498,7 @@ export function classifyConvectiveMode({
   if (!hasConvectiveInstability) return { mode: 'NONE', label: CONVECTIVE_MODE_LABELS.NONE };
   if (
     peakStp12h >= 1.0 ||
-    peakScp12h >= 4.0 ||
+    (peakScp12h >= 4.0 && peakSrh0to1_12h >= 150) ||
     (peakCape12h > 500 && peakBulkShearKt >= 40 && peakSrh0to1_12h >= 150) ||
     spcTorPct >= 10
   ) {
@@ -1501,7 +1510,7 @@ export function classifyConvectiveMode({
   if (peakScp12h >= 2.0 || peakShip12h >= 1.0 || (peakCape12h > 500 && peakBulkShearKt >= 35)) {
     return { mode: 'SUPERCELL_MIXED', label: CONVECTIVE_MODE_LABELS.SUPERCELL_MIXED };
   }
-  if (peakCape12h >= 250 && (peakShear0to3KmKt >= 30 || peakDcape12h >= 750)) {
+  if (peakCape12h >= 250 && (peakShear0to3KmKt >= 30 || (peakDcape12h >= 750 && (peakShear0to3KmKt >= 20 || peakBulkShearKt >= 25)))) {
     return { mode: 'QLCS_SQUALL_LINE', label: CONVECTIVE_MODE_LABELS.QLCS_SQUALL_LINE };
   }
   if (peakCape12h >= 400 && peakBulkShearKt >= 20) {
@@ -1741,9 +1750,9 @@ export function analyzeEnvironment(openMeteo, current = {}, mcdCount = 0, option
     const rawVeer = angularDiffDeg(d10, d850);
     const veer850 = Number.isFinite(rawVeer) ? rawVeer : 0;
 
-    // Bunkers Right-Mover Storm Motion (m/s) — guard zero/near-zero shear & NaN/Infinity cleanly
-    const meanU = ((u0 + u925 + u850 + u700 + u500) / 5) * KT_TO_MS;
-    const meanV = ((v0 + v925 + v850 + v700 + v500) / 5) * KT_TO_MS;
+    // Bunkers Right-Mover Storm Motion (m/s) — height-weighted trapezoidal 0–5.8 km mean wind [0, 0.75, 1.5, 3.0, 5.8]
+    const meanU = ((0.375 * u0 + 0.75 * u925 + 1.125 * u850 + 2.15 * u700 + 1.4 * u500) / 5.8) * KT_TO_MS;
+    const meanV = ((0.375 * v0 + 0.75 * v925 + 1.125 * v850 + 2.15 * v700 + 1.4 * v500) / 5.8) * KT_TO_MS;
     const shearU = (u500 - u0) * KT_TO_MS;
     const shearV = (v500 - v0) * KT_TO_MS;
     const rawShearMag = Math.hypot(shearU, shearV);
@@ -1783,28 +1792,37 @@ export function analyzeEnvironment(openMeteo, current = {}, mcdCount = 0, option
 
     const t700F = getVal('temperature_700hPa', safeIdx, convertTempToF, upperTempUnit);
     const t500F = getVal('temperature_500hPa', safeIdx, convertTempToF, upperTempUnit);
-    const h700 = getVal('geopotential_height_700hPa', safeIdx);
-    const h500 = getVal('geopotential_height_500hPa', safeIdx);
+    const h700DefUnit = hourlyUnits.geopotential_height_700hPa || hourlyUnits.geopotential_height_700hPa_ncep_hrrr_conus || '';
+    const h500DefUnit = hourlyUnits.geopotential_height_500hPa || hourlyUnits.geopotential_height_500hPa_ncep_hrrr_conus || '';
+    const h700 = getVal('geopotential_height_700hPa', safeIdx, convertHeightToMeters, h700DefUnit);
+    const h500 = getVal('geopotential_height_500hPa', safeIdx, convertHeightToMeters, h500DefUnit);
+    let h700m = h700;
+    let h500m = h500;
+    if (h700m != null && h500m != null && h500m > 8500 && h700m > 5000) {
+      h700m *= 0.3048;
+      h500m *= 0.3048;
+    }
     const t500C = t500F != null ? fToC(t500F) : null;
     let lapseRate700to500 = 5.8;
-    if (t700F != null && t500C != null && h700 != null && h500 != null && (h500 - h700) > 500) {
+    if (t700F != null && t500C != null && h700m != null && h500m != null && (h500m - h700m) > 500) {
       const t700C = fToC(t700F);
-      const lr = (t700C - t500C) / ((h500 - h700) / 1000);
+      const lr = (t700C - t500C) / ((h500m - h700m) / 1000);
       if (Number.isFinite(lr)) {
         lapseRate700to500 = Math.round(Math.max(-5, Math.min(15, lr)) * 10) / 10;
       }
     }
 
-    // Official SPC Fixed-Layer STP, SCP, SHIP & Energy-Helicity Index (EHI)
+    // Official SPC Fixed-Layer STP, SCP (with CIN term), SHIP & Energy-Helicity Index (EHI)
     const bulkShearMs = deepShearKt * KT_TO_MS;
     const lclTerm = lclMeters > 2000 ? 0 : lclMeters < 1000 ? 1 : (2000 - lclMeters) / 1000;
     const stpShearTerm = bulkShearMs < 12.5 ? 0 : bulkShearMs > 30 ? 1.5 : bulkShearMs / 20;
     const scpShearTerm = bulkShearMs < 10 ? 0 : Math.min(1.0, bulkShearMs / 20);
     const cinAbs = Math.abs(cin);
     const cinTerm = cinAbs >= 200 ? 0 : cinAbs <= 50 ? 1 : (200 - cinAbs) / 150;
+    const scpCinTerm = cinAbs >= 200 ? 0 : cinAbs <= 40 ? 1 : (200 - cinAbs) / 160;
     const rawStp = (cape / 1500) * lclTerm * (srh0to1 / 150) * stpShearTerm * cinTerm;
     const stp = Number.isFinite(rawStp) ? Math.round(Math.min(12, Math.max(0, rawStp)) * 10) / 10 : 0;
-    const rawScp = (cape / 1000) * (srh0to3 / 50) * scpShearTerm;
+    const rawScp = (cape / 1000) * (srh0to3 / 50) * scpShearTerm * scpCinTerm;
     const scp = Number.isFinite(rawScp) ? Math.round(Math.min(25, Math.max(0, rawScp)) * 10) / 10 : 0;
     const rawEhi01 = (cape * srh0to1) / 160000;
     const ehi0to1Km = Number.isFinite(rawEhi01) ? Math.round(Math.min(10.0, Math.max(0, rawEhi01)) * 10) / 10 : 0;
@@ -1827,9 +1845,9 @@ export function analyzeEnvironment(openMeteo, current = {}, mcdCount = 0, option
     // Co-located HSLC & >500 J/kg High-Shear Supercell flags (prevent cross-hour shear/CAPE stitching)
     const isSlotHslc = cape >= 100 && cape <= 500 && lowShearKt >= 25 && deepShearKt >= 35 && dewF >= 58;
     const isSlotHighShearSupercell = (
-      cape > 500 && deepShearKt >= 35 && lowShearKt >= 20 && dewF >= 58
-      && srh0to1 >= 150 && (stp >= 0.8 || scp >= 3.0)
-    ) || scp >= 4.0 || stp >= 1.0;
+      cape > 500 && deepShearKt >= 35 && lowShearKt >= 20 && dewF >= 58 &&
+      srh0to1 >= 150 && (stp >= 0.8 || scp >= 3.0)
+    ) || stp >= 1.0 || (cape > 500 && scp >= 4.0 && srh0to1 >= 150 && stp >= 0.7);
 
     const slotMs = parseUtcTimestampMs(hourly.time?.[safeIdx], offsetOpts) ?? (nowMs + Math.max(0, relHr) * 3600000);
     const compositeRank = stp * 3.0 + scp * 0.65 + ship * 1.6 + ehi0to1Km * 1.2 + (cape >= 200 ? (shear0to3KmKt >= 35 ? 1.2 : 0) : 0);
@@ -1873,8 +1891,21 @@ export function analyzeEnvironment(openMeteo, current = {}, mcdCount = 0, option
   const nwsThunderProb12h = Math.round(Math.max(...samples.map((s) => s.thunderProbPct || 0), 0));
 
   let peakSlot = convSource[0];
+  let torBest = convSource[0];
+  let hailBest = convSource[0];
+  let windBest = convSource[0];
+  const torScore = (s) => s.stp * 4.0 + (s.isSlotHighShearSupercell ? 3.0 : 0) + s.ehi0to1Km * 1.2 + (s.cape >= 250 ? s.srh0to1 / 250 : 0);
+  const hailScore = (s) => s.ship * 5.0 + (s.cape >= 1200 && s.lapseRate700to500 >= 6.8 && s.deepShearKt >= 30 ? 2.0 : 0) + (s.cape >= 400 && s.lapseRate700to500 >= 6.2 && s.deepShearKt >= 15 ? 0.5 : 0) + (s.cape / 4000);
+  const windScore = (s) => (s.cape >= 200 && s.shear0to3KmKt >= 45 && s.dcapeProxy >= 1000 ? 6 : 0)
+    + (s.cape >= 200 && s.shear0to3KmKt >= 35 && (s.dcapeProxy >= 800 || s.cape >= 1000) ? 4 : 0)
+    + (s.cape >= 200 && (s.shear0to3KmKt >= 30 || (s.dcapeProxy >= 700 && (s.shear0to3KmKt >= 20 || s.deepShearKt >= 25))) ? 2 : 0)
+    + (s.gustMph / 25)
+    + (s.shear0to3KmKt / 40);
   for (const s of convSource) {
     if (s.compositeRank > peakSlot.compositeRank) peakSlot = s;
+    if (torScore(s) > torScore(torBest)) torBest = s;
+    if (hailScore(s) > hailScore(hailBest)) hailBest = s;
+    if (windScore(s) > windScore(windBest)) windBest = s;
   }
   const peakThreatTimeLabel = (peakSlot.compositeRank >= 0.8 || peakCape12h >= 250)
     ? formatWinterClock(peakSlot.slotMs, true, timeZone)
@@ -1885,7 +1916,8 @@ export function analyzeEnvironment(openMeteo, current = {}, mcdCount = 0, option
   const bulkShear0to6KmKt = Math.round(nowSample.deepShearKt);
   const veeringDeg = Math.round(nowSample.veer850);
   const convVeerDeg = convectiveSamples.length > 0 ? Math.round(peakSlot.veer850) : veeringDeg;
-  const cinNow = Math.round(nowSample.cin);
+  const rawCinNow = Math.round(nowSample.cin);
+  const cinNow = rawCinNow > 0 ? -rawCinNow : rawCinNow;
 
   const dewF = toFiniteNumber(safeCurrent.dewpointF) ?? Math.round(nowSample.dewF) ?? 45;
   const effDewF = convectiveSamples.length > 0
@@ -1979,75 +2011,96 @@ export function analyzeEnvironment(openMeteo, current = {}, mcdCount = 0, option
   const anySlotHighCapSupercell = samples.some((s) => s.isSlotHighShearSupercell);
   const isHslc = hasInstability && peakCape12h >= 100 && peakCape12h <= 500 && anySlotHslc;
 
-  // Strong moisture + shear + CAPE (>500 J/kg) + real cyclonic rotation (SRH/STP/SCP) supercell setup
+  // Strong moisture + shear + CAPE (>500 J/kg) + real cyclonic rotation (SRH/STP) supercell setup
   const isSupercellSetup = hasInstability && (
     anySlotHighCapSupercell ||
-    peakScp12h >= 4.0 ||
     peakStp12h >= 1.0
   );
 
-  // Storm-Scale Convective Mode Classifier (Spec §6.3)
-  const { mode: convectiveMode, label: convectiveModeLabel } = classifyConvectiveMode({
-    hasConvectiveInstability: hasInstability,
-    peakCape12h,
-    peakStp12h,
-    peakScp12h,
-    peakShip12h,
-    peakBulkShearKt,
-    peakShear0to3KmKt,
-    peakLowLevelShearKt,
-    peakSrh0to1_12h,
-    peakDcape12h,
-    effDewF,
-    spcTorPct: spcTor.pct
-  });
+  // Co-located Storm-Scale Convective Mode Classifier across convective hours
+  const MODE_SEV_RANK = {
+    DISCRETE_SUPERCELL: 6,
+    HSLC_QLCS: 5,
+    SUPERCELL_MIXED: 4,
+    QLCS_SQUALL_LINE: 3,
+    MULTICELL_CLUSTERS: 2,
+    PULSE_ORDINARY: 1,
+    NONE: 0
+  };
+  let bestModeRes = { mode: 'NONE', label: CONVECTIVE_MODE_LABELS.NONE };
+  if (hasInstability) {
+    for (const s of convSource) {
+      const mRes = classifyConvectiveMode({
+        hasConvectiveInstability: hasInstability,
+        peakCape12h: s.cape,
+        peakStp12h: s.stp,
+        peakScp12h: s.scp,
+        peakShip12h: s.ship,
+        peakBulkShearKt: Math.round(s.deepShearKt),
+        peakShear0to3KmKt: Math.round(s.shear0to3KmKt),
+        peakLowLevelShearKt: Math.round(s.lowShearKt),
+        peakSrh0to1_12h: Math.round(s.srh0to1),
+        peakDcape12h: s.dcapeProxy,
+        effDewF: s.dewF,
+        spcTorPct: spcTor.pct
+      });
+      if ((MODE_SEV_RANK[mRes.mode] ?? 0) > (MODE_SEV_RANK[bestModeRes.mode] ?? 0)) {
+        bestModeRes = mRes;
+      }
+    }
+  }
+  const { mode: convectiveMode, label: convectiveModeLabel } = bestModeRes;
 
-  // Individual 3-Hazard Severe Risk Classification with HSLC Cap (100-500 J/kg without Watch capped at MOD / Rank <= 2)
+  // Individual 3-Hazard Severe Risk Classification using co-located best slots + HSLC Cap
+  const torSrh = Math.round(torBest.srh0to1);
+  const torBulkShear = Math.round(torBest.deepShearKt);
   let torRank = 0;
   let torDetail = 'Stable / low helicity';
-  if (hasPdsTorWatch || peakStp12h >= 4.0 || peakEhi0to1_12h >= 3.0 || (spcTor.pct >= 15 && spcTor.cigRank >= 1) || spcTor.cigRank >= 2) {
+  if (hasPdsTorWatch || torBest.stp >= 4.0 || torBest.ehi0to1Km >= 3.0 || (spcTor.pct >= 15 && spcTor.cigRank >= 1) || spcTor.cigRank >= 2) {
     torRank = 4;
-    torDetail = hasPdsTorWatch ? 'PDS Tornado Watch Active' : `Peak STP ${peakStp12h} · EHI ${peakEhi0to1_12h} · SRH ${peakSrh0to1_12h}`;
-  } else if (hasTorWatch || (peakCape12h > 500 && (peakStp12h >= 1.5 || (isSupercellSetup && peakSrh0to1_12h >= 150))) || spcTor.pct >= 10 || spcTor.cigRank >= 1) {
+    torDetail = hasPdsTorWatch ? 'PDS Tornado Watch Active' : `Peak STP ${torBest.stp} · EHI ${torBest.ehi0to1Km} · SRH ${torSrh}`;
+  } else if (hasTorWatch || (torBest.cape > 500 && (torBest.stp >= 1.5 || (anySlotHighCapSupercell && torSrh >= 150))) || spcTor.pct >= 10 || spcTor.cigRank >= 1) {
     torRank = 3;
-    torDetail = hasTorWatch ? 'Tornado Watch Active' : `Peak STP ${peakStp12h} · SRH ${peakSrh0to1_12h} m²/s²`;
-  } else if (peakStp12h >= 0.5 || isHslc || spcTor.pct >= 5 || (hasInstability && peakSrh0to1_12h >= 150 && peakBulkShearKt >= 35)) {
+    torDetail = hasTorWatch ? 'Tornado Watch Active' : `Peak STP ${torBest.stp} · SRH ${torSrh} m²/s²`;
+  } else if (torBest.stp >= 0.5 || isHslc || spcTor.pct >= 5 || (hasInstability && torBest.cape >= 250 && torSrh >= 150 && torBulkShear >= 35)) {
     torRank = 2;
-    torDetail = isHslc ? `Conditional HSLC / QLCS spin-up (${peakSrh0to1_12h} SRH)` : `STP ${peakStp12h} · LCL ${nowSample.lclMeters}m`;
-  } else if (spcTor.pct >= 2 || (hasInstability && peakSrh0to1_12h >= 100 && peakCape12h >= 250)) {
+    torDetail = isHslc ? `Conditional HSLC / QLCS spin-up (${torSrh} SRH)` : `STP ${torBest.stp} · LCL ${torBest.lclMeters}m`;
+  } else if (spcTor.pct >= 2 || (hasInstability && torSrh >= 100 && torBest.cape >= 250)) {
     torRank = 1;
-    torDetail = spcTor.pct >= 2 ? `SPC ${multiDaySpc.day1TornadoProb} Tornado` : `Isolated rotation (${peakSrh0to1_12h} SRH)`;
+    torDetail = spcTor.pct >= 2 ? `SPC ${multiDaySpc.day1TornadoProb} Tornado` : `Isolated rotation (${torSrh} SRH)`;
   }
 
   let hailRank = 0;
   let hailDetail = 'Insufficient CAPE / mid-level lapse';
-  if (peakShip12h >= 2.0 || (spcHail.pct >= 30 && spcHail.cigRank >= 1) || spcHail.cigRank >= 2) {
+  if (hailBest.ship >= 2.0 || (spcHail.pct >= 30 && spcHail.cigRank >= 1) || spcHail.cigRank >= 2) {
     hailRank = 4;
-    hailDetail = `Giant Hail 2.5"+ risk (SHIP ${peakShip12h})`;
-  } else if (peakShip12h >= 1.0 || spcHail.pct >= 15 || spcHail.cigRank >= 1) {
+    hailDetail = `Giant Hail 2.5"+ risk (SHIP ${hailBest.ship})`;
+  } else if (hailBest.ship >= 1.0 || spcHail.pct >= 15 || spcHail.cigRank >= 1) {
     hailRank = 3;
-    hailDetail = `Sig Hail 2"+ risk (SHIP ${peakShip12h} · LR ${peakLapse12h}°/km)`;
-  } else if (peakShip12h >= 0.5 || spcHail.pct >= 5 || (peakCape12h >= 1200 && peakLapse12h >= 6.8 && peakBulkShearKt >= 30)) {
+    hailDetail = `Sig Hail 2"+ risk (SHIP ${hailBest.ship} · LR ${hailBest.lapseRate700to500}°/km)`;
+  } else if (hailBest.ship >= 0.5 || spcHail.pct >= 5 || (hailBest.cape >= 1200 && hailBest.lapseRate700to500 >= 6.8 && hailBest.deepShearKt >= 30)) {
     hailRank = 2;
-    hailDetail = `Severe Hail 1"+ (SHIP ${peakShip12h} · CAPE ${Math.round(peakCape12h)})`;
-  } else if (peakCape12h >= 400 && peakLapse12h >= 6.2) {
+    hailDetail = `Severe Hail 1"+ (SHIP ${hailBest.ship} · CAPE ${Math.round(hailBest.cape)})`;
+  } else if (hailBest.cape >= 400 && hailBest.lapseRate700to500 >= 6.2 && hailBest.deepShearKt >= 15) {
     hailRank = 1;
-    hailDetail = `Small/sub-severe hail (CAPE ${Math.round(peakCape12h)})`;
+    hailDetail = `Small/sub-severe hail (CAPE ${Math.round(hailBest.cape)})`;
   }
 
+  const windShear03 = Math.round(windBest.shear0to3KmKt);
+  const windBulkShear = Math.round(windBest.deepShearKt);
   let windRank = 0;
   let windDetail = 'No damaging convective wind risk';
-  const hasConvectiveWindPotential = hasInstability && (peakCape12h >= 200 || hasSvrWatch || hasTorWatch || spcWind.pct >= 5);
-  if ((spcWind.pct >= 30 && spcWind.cigRank >= 1) || spcWind.cigRank >= 2 || peakWindGust12hMph >= 75 || (hasConvectiveWindPotential && peakShear0to3KmKt >= 45 && peakDcape12h >= 1000)) {
+  const hasConvectiveWindPotential = hasInstability && (windBest.cape >= 200 || peakCape12h >= 200 || hasSvrWatch || hasTorWatch || spcWind.pct >= 5);
+  if ((spcWind.pct >= 30 && spcWind.cigRank >= 1) || spcWind.cigRank >= 2 || peakWindGust12hMph >= 75 || (windBest.cape >= 200 && windShear03 >= 45 && windBest.dcapeProxy >= 1000)) {
     windRank = 4;
-    windDetail = `Destructive 75+ mph / Derecho (0–3km ${peakShear0to3KmKt} kt)`;
-  } else if (hasSvrWatch || spcWind.pct >= 15 || spcWind.cigRank >= 1 || peakWindGust12hMph >= 58 || (hasConvectiveWindPotential && peakShear0to3KmKt >= 35 && (peakDcape12h >= 800 || peakCape12h >= 1000))) {
+    windDetail = `Destructive 75+ mph / Derecho (0–3km ${windShear03} kt)`;
+  } else if (hasSvrWatch || spcWind.pct >= 15 || spcWind.cigRank >= 1 || peakWindGust12hMph >= 58 || (windBest.cape >= 200 && windShear03 >= 35 && (windBest.dcapeProxy >= 800 || windBest.cape >= 1000))) {
     windRank = 3;
-    windDetail = `Damaging 60+ mph QLCS/Bow (0–3km ${peakShear0to3KmKt} kt · DCAPE ~${peakDcape12h})`;
-  } else if (spcWind.pct >= 5 || (hasConvectiveWindPotential && (peakShear0to3KmKt >= 30 || peakDcape12h >= 700 || peakWindGust12hMph >= 45))) {
+    windDetail = `Damaging 60+ mph QLCS/Bow (0–3km ${windShear03} kt · DCAPE ~${windBest.dcapeProxy})`;
+  } else if (spcWind.pct >= 5 || peakWindGust12hMph >= 45 || (windBest.cape >= 200 && (windShear03 >= 30 || (windBest.dcapeProxy >= 700 && (windShear03 >= 20 || windBulkShear >= 25))))) {
     windRank = 2;
-    windDetail = `Gusty 50–60 mph (0–3km ${peakShear0to3KmKt} kt · Gust ${peakWindGust12hMph} mph)`;
-  } else if (hasConvectiveWindPotential && (peakBulkShearKt >= 25 || peakWindGust12hMph >= 35)) {
+    windDetail = `Gusty 50–60 mph (0–3km ${windShear03} kt · Gust ${Math.round(Math.max(peakWindGust12hMph, windBest.gustMph))} mph)`;
+  } else if (hasConvectiveWindPotential && (windBulkShear >= 25 || peakWindGust12hMph >= 35)) {
     windRank = 1;
     windDetail = `Isolated strong gusts (~${peakWindGust12hMph} mph)`;
   }
@@ -2066,7 +2119,7 @@ export function analyzeEnvironment(openMeteo, current = {}, mcdCount = 0, option
     if (hasPdsTorWatch || spcRank >= 5 || peakStp12h >= 3.0 || (score >= 12 && peakCape12h >= 1500 && (peakSrh0to1_12h >= 150 || peakStp12h >= 1.0))) {
       regime = 'High-End Severe / Outbreak';
       level = 'high';
-    } else if (hasTorWatch || (peakCape12h > 500 && isSupercellSetup)) {
+    } else if (hasTorWatch || anySlotHighCapSupercell || (peakStp12h >= 1.0 && torBest.cape > 500)) {
       regime = 'Tornado Environment Primed';
       level = 'high';
     } else if (hasSvrWatch || spcRank >= 4 || (peakCape12h > 500 && (peakSrh0to1_12h >= 150 || peakShip12h >= 1.2 || peakStp12h >= 1.0) && (score >= 9 || maxHazardRank >= 3))) {
@@ -2157,7 +2210,7 @@ export function analyzeEnvironment(openMeteo, current = {}, mcdCount = 0, option
       title: nocturnalEscalated
         ? `Nocturnal ${regime}`
         : (regime.includes('Primed') ? regime : `${regime} Environment`),
-      summary: `Mode: ${convectiveModeLabel} • Peak ${peakThreatTimeLabel} • STP ${peakStp12h} • EHI ${peakEhi0to1_12h} • SCP ${peakScp12h} • SHIP ${peakShip12h} • CAPE ${Math.round(peakCape12h)} J/kg • Tor: ${hazards.tornado.label} / Hail: ${hazards.hail.label} / Wind: ${hazards.wind.label}`,
+      summary: `Mode: ${convectiveModeLabel} • Peak ${peakThreatTimeLabel} • STP ${peakStp12h} • EHI ${peakEhi0to1_12h} • SCP ${peakScp12h} • SHIP ${peakShip12h} • CAPE Now ${Math.round(nowSample.cape)} / 12h Peak ${Math.round(peakCape12h)} J/kg • Tor: ${hazards.tornado.label} / Hail: ${hazards.hail.label} / Wind: ${hazards.wind.label}`,
       level
     });
   }

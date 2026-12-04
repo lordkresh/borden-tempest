@@ -1,7 +1,7 @@
 {
-  "versionCode": 17,
-  "versionName": "1.8.2",
+  "versionCode": 18,
+  "versionName": "1.8.3",
   "platform": "iOS / Web PWA",
-  "publishedAt": "2026-11-29T19:20:00Z",
-  "releaseNotes": "Tempest v1.8.2 (by J. Borden): Storm-Scale SRH/STP Rotation Gating — prevents straight-line/backing-wind speed shear (0 SRH / 0.0 STP) from triggering Tornado Environment Primed or HIGH tornado risk when CAPE > 500 J/kg lacks cyclonic helicity, completing full 1:1 parity with Android v1.6.4."
+  "publishedAt": "2026-12-04T16:30:00Z",
+  "releaseNotes": "Tempest v1.8.3 (by J. Borden): Full Storm/CAPE Physics Parity + iPhone Battery Optimization — fixes geopotential height ft-to-m lapse rate & SHIP/DCAPE calculation, height-weighted trapezoidal Bunkers motion, SPC SCP CIN gating, co-located convective hazard evaluation & un-sheared tropical pulse gating, plus 5m/60s polling, 10m NWS forecast/grid TTL cache, and 3m radar tile clutter-clean LRU cache."
 }

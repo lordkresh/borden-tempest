@@ -1653,10 +1653,32 @@ export async function fetchNwsPointBundle(lat, lon, force = false, options = {})
   const runFetch = (key, fn) => (!force ? dedupeInFlight(key, fn) : fn());
   const [forecastRes, hourlyRes, stationsRes, gridRes, countyRes] = await Promise.allSettled([
     props.forecast
-      ? runFetch(`nws_fc:${rLat},${rLon}`, () => fetchJson(props.forecast, { Accept: 'application/geo+json' }, options.timeoutMs ?? 10000, fetchOpts))
+      ? ttlFetchJsonWithMeta(
+          `nws_fc:${rLat},${rLon}`,
+          props.forecast,
+          10 * 60 * 1000,
+          {
+            headers: { Accept: 'application/geo+json' },
+            timeoutMs: options.timeoutMs ?? 10000,
+            force,
+            validate: (d) => Boolean(d && typeof d === 'object'),
+            ...fetchOpts
+          }
+        )
       : Promise.resolve(null),
     props.forecastHourly
-      ? runFetch(`nws_hr:${rLat},${rLon}`, () => fetchJson(props.forecastHourly, { Accept: 'application/geo+json' }, options.timeoutMs ?? 10000, fetchOpts))
+      ? ttlFetchJsonWithMeta(
+          `nws_hr:${rLat},${rLon}`,
+          props.forecastHourly,
+          10 * 60 * 1000,
+          {
+            headers: { Accept: 'application/geo+json' },
+            timeoutMs: options.timeoutMs ?? 10000,
+            force,
+            validate: (d) => Boolean(d && typeof d === 'object'),
+            ...fetchOpts
+          }
+        )
       : Promise.resolve(null),
     props.observationStations
       ? ttlFetchJsonWithMeta(
@@ -1673,7 +1695,18 @@ export async function fetchNwsPointBundle(lat, lon, force = false, options = {})
         )
       : Promise.resolve(null),
     props.forecastGridData
-      ? runFetch(`nws_grid:${rLat},${rLon}`, () => fetchJson(props.forecastGridData, { Accept: 'application/geo+json' }, options.timeoutMs ?? 12000, fetchOpts))
+      ? ttlFetchJsonWithMeta(
+          `nws_grid:${rLat},${rLon}`,
+          props.forecastGridData,
+          10 * 60 * 1000,
+          {
+            headers: { Accept: 'application/geo+json' },
+            timeoutMs: options.timeoutMs ?? 12000,
+            force,
+            validate: (d) => Boolean(d && typeof d === 'object'),
+            ...fetchOpts
+          }
+        )
       : Promise.resolve(null),
     props.county
       ? ttlFetchJsonWithMeta(
@@ -1740,13 +1773,17 @@ export async function fetchNwsPointBundle(lat, lon, force = false, options = {})
     .filter((r) => r.status === 'fulfilled' && r.value && r.value.props)
     .map((r) => r.value);
 
-  // Never report a fresh online NWS bundle when point/station metadata came solely from TTL cache
-  // and EVERY live forecast/hourly/observation network call failed (e.g. silent offline background poll).
+  const forecastData = forecastRes.status === 'fulfilled' ? forecastRes.value?.data : null;
+  const hourlyData = hourlyRes.status === 'fulfilled' ? hourlyRes.value?.data : null;
+  const gridDataRaw = gridRes.status === 'fulfilled' ? gridRes.value?.data : null;
+
+  // Never report a fresh online NWS bundle when point/station/forecast metadata came solely from TTL cache
+  // and EVERY live forecast/hourly/grid/observation network call failed (e.g. silent offline background poll).
   const hasAnyLiveNwsData =
     !pointRes.fromCache ||
-    (props.forecast && forecastRes.status === 'fulfilled') ||
-    (props.forecastHourly && hourlyRes.status === 'fulfilled') ||
-    (props.forecastGridData && gridRes.status === 'fulfilled' && gridRes.value != null) ||
+    (props.forecast && forecastRes.status === 'fulfilled' && forecastData != null && !forecastRes.value?.fromCache) ||
+    (props.forecastHourly && hourlyRes.status === 'fulfilled' && hourlyData != null && !hourlyRes.value?.fromCache) ||
+    (props.forecastGridData && gridRes.status === 'fulfilled' && gridDataRaw != null && !gridRes.value?.fromCache) ||
     (!stationsFromCache && stationsPayload != null) ||
     observations.length > 0;
   if (!hasAnyLiveNwsData) {
@@ -1768,7 +1805,7 @@ export async function fetchNwsPointBundle(lat, lon, force = false, options = {})
   const ageMs = 0;
   const relLoc = props.relativeLocation?.properties;
   const cityLabel = relLoc ? `${relLoc.city}, ${relLoc.state}` : null;
-  const trimmedGrid = gridRes.status === 'fulfilled' ? trimNwsGridData(gridRes.value) : null;
+  const trimmedGrid = gridDataRaw ? trimNwsGridData(gridDataRaw) : null;
   const gridElevM = extractElevationMeters(trimmedGrid?.elevation);
   const countyRawName = countyRes.status === 'fulfilled' ? countyRes.value?.data?.properties?.name : null;
   const countyName = formatCountyLabel(countyRawName);
@@ -1791,8 +1828,8 @@ export async function fetchNwsPointBundle(lat, lon, force = false, options = {})
     timeZone,
     elevationM: gridElevM != null ? Number(gridElevM.toFixed(1)) : null,
     elevationFt: gridElevM != null ? Math.round(gridElevM / 0.3048) : null,
-    forecastPeriods: forecastRes.status === 'fulfilled' ? (forecastRes.value?.properties?.periods || []) : [],
-    hourlyPeriods: hourlyRes.status === 'fulfilled' ? (hourlyRes.value?.properties?.periods || []) : [],
+    forecastPeriods: forecastData?.properties?.periods || [],
+    hourlyPeriods: hourlyData?.properties?.periods || [],
     gridData: trimmedGrid,
     observations,
     _meta: {
