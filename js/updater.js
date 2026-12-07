@@ -1,8 +1,8 @@
 import { DEFAULT_TIME_ZONE, formatCentralTime, parseUtcTimestampMs } from './weatherApi.js';
 
 export const APP_LOCAL_VERSION = {
-  versionCode: 18,
-  versionName: '1.8.3',
+  versionCode: 19,
+  versionName: '1.8.4',
   platform: 'iOS / Web PWA'
 };
 

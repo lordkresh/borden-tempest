@@ -160,6 +160,21 @@ export function findNearestNexradStation(lat, lon) {
   return { ...best, distanceMi: bestDist };
 }
 
+export function findNexradStationByCode(siteCode) {
+  const code = String(siteCode || '').trim().toUpperCase();
+  if (!code) return null;
+  let found = NEXRAD_STATIONS.find((s) => s.id === code) || null;
+  if (!found && code.length === 3) {
+    found =
+      NEXRAD_STATIONS.find((s) => s.id === `K${code}`) ||
+      NEXRAD_STATIONS.find((s) => s.id === `P${code}`) ||
+      NEXRAD_STATIONS.find((s) => s.id === `T${code}`) ||
+      NEXRAD_STATIONS.find((s) => s.id.length === 4 && s.id.slice(1) === code) ||
+      null;
+  }
+  return found ? { ...found } : null;
+}
+
 export function getStationsSortedByDistance(lat, lon) {
   return NEXRAD_STATIONS.map((s) => ({
     ...s,

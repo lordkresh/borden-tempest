@@ -1,7 +1,7 @@
 {
-  "versionCode": 18,
-  "versionName": "1.8.3",
+  "versionCode": 19,
+  "versionName": "1.8.4",
   "platform": "iOS / Web PWA",
-  "publishedAt": "2026-12-04T16:30:00Z",
-  "releaseNotes": "Tempest v1.8.3 (by J. Borden): Full Storm/CAPE Physics Parity + iPhone Battery Optimization — fixes geopotential height ft-to-m lapse rate & SHIP/DCAPE calculation, height-weighted trapezoidal Bunkers motion, SPC SCP CIN gating, co-located convective hazard evaluation & un-sheared tropical pulse gating, plus 5m/60s polling, 10m NWS forecast/grid TTL cache, and 3m radar tile clutter-clean LRU cache."
+  "publishedAt": "2026-12-06T22:00:00Z",
+  "releaseNotes": "Tempest v1.8.4 (by J. Borden): Android v1.6.10 Storm Cell & Alert Parity — calibrated range-aware storm cell classification across 150 mi with cross-radar nearest-site rotation veto (suppresses distant-beam rain-shower supercell false alarms), 20-min proactive cell corridor cooldown with TVS/escalation override, and areal Flood Watch exclusion from 60s Storm Watch polling."
 }

@@ -26,6 +26,7 @@ import {
   searchLocations
 } from './weatherApi.js';
 import {
+  PROACTIVE_CELL_CORRIDOR_COOLDOWN_MS,
   WOFS_ATTRIBUTION,
   WOFS_VIEWER_URL,
   analyzeEnvironment,
@@ -36,8 +37,10 @@ import {
   canonicalAlertId,
   classifyNwsAlert,
   evaluateMultiDayOutlooks,
+  evaluateProactiveCellNotification,
   evaluateWssiAtPoint,
   filterAndDeduplicateAlerts,
+  isActiveStormWatchTrigger,
   isAlertExpired,
   mphToKt,
   resolveCurrentConditions,
@@ -458,9 +461,10 @@ function purgeExpiredAlerts(nowMs = Date.now()) {
 }
 
 function evaluateStormWatchState() {
-  const hasCriticalOrSevere = state.localAlerts.some((a) => !a.isExpired && (a.tier === 'CRITICAL' || a.tier === 'SEVERE' || a.tier === 'WATCH'));
+  const hasCriticalOrSevere = state.localAlerts.some((a) => !a.isExpired && isActiveStormWatchTrigger(a));
   const hasApproachingThreat = state.stormCells.some((c) =>
-    (c.threatScore >= 2) &&
+    c.threatScore >= 2 &&
+    (c.dangerScore == null || c.dangerScore >= 60) &&
     (c.intercept.verdict === 'DIRECT_INTERCEPT' || c.intercept.verdict === 'NEAR_MISS') &&
     (c.intercept.etaMinutes == null || c.intercept.etaMinutes <= 60)
   );
@@ -1314,7 +1318,7 @@ async function refreshAllData(silent = false) {
     }
 
     // Analyze storm cells first so severe engine knows local rotating/severe cell state
-    state.stormCells = analyzeStormCells(state.iemIntel?.stormCellsGeoJson, lat, lon, 120, nowMs);
+    state.stormCells = analyzeStormCells(state.iemIntel?.stormCellsGeoJson, lat, lon, 150, nowMs);
     const hasLocalSevereCell = state.stormCells.some((c) => c.threatScore >= 2);
 
     // Build v2.0 Multi-Model Consensus, Real-Time ASOS MOS, & Hyper-Local Anchor
@@ -1547,17 +1551,38 @@ function checkAllLiveAlertTriggers() {
   // 3. Proactive NEXRAD Storm Cell Time-on-Target (TOT) Intercept
   if (s.proactiveTotAlertsEnabled) {
     const leadMin = s.proactiveTotLeadMinutes || 35;
-    const incoming = state.stormCells.find((c) => {
-      const fp = `${c.threatLevel}_${c.intercept?.verdict}`;
-      return c.threatScore >= 2 &&
+    let incoming = null;
+    let incomingDecision = null;
+    for (const c of state.stormCells) {
+      if (
+        c.threatScore >= 2 &&
+        (c.dangerScore == null || c.dangerScore >= 60) &&
         (c.intercept?.verdict === 'DIRECT_INTERCEPT' || c.intercept?.verdict === 'NEAR_MISS') &&
         c.intercept?.etaMinutes != null &&
-        c.intercept.etaMinutes <= leadMin &&
-        !hasBeenNotified(`cell_${c.id}`, fp);
-    });
-    if (incoming) {
-      const fp = `${incoming.threatLevel}_${incoming.intercept.verdict}`;
-      markNotified(`cell_${incoming.id}`, fp);
+        c.intercept.etaMinutes <= leadMin
+      ) {
+        const decision = evaluateProactiveCellNotification(
+          c,
+          state.notifiedMap,
+          nowMs,
+          PROACTIVE_CELL_CORRIDOR_COOLDOWN_MS
+        );
+        if (decision.shouldNotify) {
+          incoming = c;
+          incomingDecision = decision;
+          break;
+        }
+      }
+    }
+    if (incoming && incomingDecision) {
+      markNotified(incomingDecision.cellKey, incomingDecision.cellFp);
+      markNotified(incomingDecision.tierCorridorKey, incoming.threatLevel);
+      state.notifiedMap[incomingDecision.corridorKey] = {
+        fp: String(incomingDecision.cellRank),
+        rank: incomingDecision.cellRank,
+        ts: nowMs
+      };
+      saveNotifiedMap();
       const isRot = incoming.threatLevel === 'TORNADO_TVS' || incoming.threatLevel === 'SUPERCELL';
       triggerAlertPopup({
         badge: incoming.tvs ? 'TVS STORM INTERCEPT' : isRot ? 'ROTATING SUPERCELL TOT' : 'APPROACHING SEVERE CELL',

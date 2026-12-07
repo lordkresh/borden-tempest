@@ -17,6 +17,7 @@ import {
   getCentralHour24,
   parseUtcTimestampMs
 } from './weatherApi.js';
+import { findNexradStationByCode } from './nexradStations.js';
 
 export const WOFS_VIEWER_URL = 'https://cbwofs.nssl.noaa.gov/forecast';
 export const WOFS_ATTRIBUTION = 'WoFS data courtesy of the National Severe Storms Laboratory using federal funding.';
@@ -3848,25 +3849,88 @@ const TDWR_SITES = new Set([
 function parseMesoRank(rawMeso) {
   const s = String(rawMeso || '').trim().toUpperCase();
   if (!s || s === 'NONE' || s === '0' || s === 'NULL' || s === 'UNC' || s === 'NA') return 0;
+  const mPrefixed = s.match(/^M(\d+)$/);
+  if (mPrefixed) return Math.max(0, Math.min(20, parseInt(mPrefixed[1], 10)));
   const num = parseInt(s, 10);
   if (!Number.isNaN(num)) return Math.max(0, Math.min(20, num));
   if (s.includes('SIG') || s.includes('STRONG') || s.includes('3D') || s.includes('MESO')) return 4;
   return 0;
 }
 
+function resolveRadarToCellMiles(nexradSite, cellLat, cellLon, fallbackRangeKm = 0) {
+  const st = findNexradStationByCode(nexradSite);
+  if (st && isValidLatLon(st.lat, st.lon) && isValidLatLon(cellLat, cellLon)) {
+    return haversineMiles(st.lat, st.lon, cellLat, cellLon);
+  }
+  if (Number.isFinite(fallbackRangeKm) && fallbackRangeKm > 0) {
+    return kmhToMph(fallbackRangeKm);
+  }
+  return -1;
+}
+
+const DISTANT_RADAR_MI = 100.0;
+const NEAR_RADAR_VETO_MI = 85.0;
+const CELL_CLUSTER_RADIUS_MI = 10.0;
+
 /**
- * NEXRAD Storm Cell Threat & Time-on-Target (TOT) Intercept Engine
- * Verified against IEM nexrad_attr.geojson:
- * - `drct` is meteorological FROM direction; moving-TO bearing = (drct + 180) % 360.
- * - Rejects shallow non-convective showers/clutter (e.g. MDA shear on 4.6 kft / VIL 2 rain).
- * - Spatially deduplicates overlapping radar detections within 8 miles into one confirmed cell.
+ * Hardened NEXRAD Storm Cell Threat & Time-on-Target (TOT) Intercept Engine (Android v1.6.10 parity):
+ * - Computes true radar-to-cell beam distance via NexradStations so distant WSR-88D beams
+ *   (>100 mi, >13,000 ft AGL beam broadening in bright-band/LLJ shear) cannot hallucinate
+ *   rotating supercells on ordinary heavy rain showers.
+ * - Enforces Cross-Radar Nearest-Site Veto ONLY on rotation/supercell promotion: if a closer
+ *   WSR-88D radar (<=85 mi) scans the same storm cluster within 10 mi and sees only
+ *   shallow/non-severe rain, distant radar MDA rotation artifacts are suppressed while still
+ *   allowing genuine convective cells to classify cleanly as STRONG / SEVERE.
+ * - Spatially deduplicates overlapping radar detections within 10 miles without allowing TDWR
+ *   or distant (>95 mi) radars to inflate a closer (<=85 mi) WSR-88D host.
  */
-export function analyzeStormCells(stormCellsGeoJson, userLat, userLon, maxRadiusMi = 120, nowMs = Date.now()) {
+export function analyzeStormCells(stormCellsGeoJson, userLat, userLon, maxRadiusMi = 150, nowMs = Date.now()) {
   if (!isValidLatLon(userLat, userLon)) return [];
   const refMs = Number.isFinite(nowMs) ? nowMs : Date.now();
   const features = stormCellsGeoJson?.features || [];
-  const candidates = [];
 
+  // Pass 1: Record all fresh non-TDWR observations from nearby WSR-88D radars (<=85 mi)
+  // so distant radars (>95 mi) cannot override a closer radar seeing ordinary rain.
+  const nearObs = [];
+  for (const f of features) {
+    const coords = f?.geometry?.coordinates;
+    if (!Array.isArray(coords) || coords.length < 2) continue;
+    const [lon, lat] = coords;
+    if (!isValidLatLon(lat, lon)) continue;
+    const distToUser = haversineMiles(userLat, userLon, lat, lon);
+    if (!Number.isFinite(distToUser) || distToUser > maxRadiusMi + 15) continue;
+
+    const p = f.properties || {};
+    if (p.valid) {
+      const validMs = parseAlertTimestampMs(p.valid);
+      if (validMs != null && (refMs - validMs) / 60000 > 25) continue;
+    }
+
+    const nexrad = String(p.nexrad || 'NEXRAD').trim().toUpperCase();
+    if (TDWR_SITES.has(nexrad)) continue;
+    const fallbackRangeKm = parseFloat(p.range || '0') || 0;
+    const radarRangeMi = resolveRadarToCellMiles(nexrad, lat, lon, fallbackRangeKm);
+    if (radarRangeMi > 0 && radarRangeMi <= NEAR_RADAR_VETO_MI) {
+      const rawTvs = String(p.tvs || '').trim().toUpperCase();
+      const hasRawTvs = rawTvs === 'TVS' || rawTvs === 'ETVS' || rawTvs === 'RETVS';
+      const vil = parseFloat(p.vil || '0') || 0;
+      const topKft = parseFloat(p.top || '0') || 0;
+      const posh = parseFloat(p.posh || '0') || 0;
+      const maxSizeIn = parseFloat(p.max_size || '0') || 0;
+      const maxDbz = parseFloat(p.max_dbz || '0') || 0;
+      const isNonSevereRain =
+        !hasRawTvs &&
+        vil < 18 &&
+        topKft < 24 &&
+        posh < 20 &&
+        maxSizeIn < 0.50 &&
+        (maxDbz <= 0 || maxDbz < 55.0);
+      nearObs.push({ lat, lon, nexrad, radarRangeMi, isNonSevereRain });
+    }
+  }
+
+  // Pass 2: Evaluate each candidate with range-aware & meteorological gating
+  const candidates = [];
   for (const f of features) {
     const coords = f?.geometry?.coordinates;
     if (!Array.isArray(coords) || coords.length < 2) continue;
@@ -3887,7 +3951,9 @@ export function analyzeStormCells(stormCellsGeoJson, userLat, userLon, maxRadius
     const nexrad = String(p.nexrad || 'NEXRAD').trim().toUpperCase();
     const isTdwr = TDWR_SITES.has(nexrad);
     const radarRangeKm = parseFloat(p.range || '0') || 0;
-    const radarRangeMi = radarRangeKm > 0 ? Number(kmhToMph(radarRangeKm).toFixed(0)) : null;
+    const radarRangeMiRaw = resolveRadarToCellMiles(nexrad, lat, lon, radarRangeKm);
+    const radarRangeMi = radarRangeMiRaw > 0 ? Number(radarRangeMiRaw.toFixed(1)) : null;
+    const isDistantRadar = radarRangeMiRaw > DISTANT_RADAR_MI;
 
     const rawTvs = String(p.tvs || '').trim().toUpperCase();
     const rawMeso = String(p.meso || '').trim().toUpperCase();
@@ -3903,53 +3969,111 @@ export function analyzeStormCells(stormCellsGeoJson, userLat, userLon, maxRadius
     // 1. Reject shallow rain showers, ground clutter & bird/chaff artifacts outright
     if (topKft < 14 && vil < 8 && maxDbz < 52 && maxSizeIn < 0.5) continue;
 
-    const hasRawTvs = rawTvs === 'TVS' || rawTvs === 'ETVS';
+    // Cross-radar nearest-site veto: if this is a distant radar (>95 mi) and a closer
+    // WSR-88D radar (<=85 mi) sees ONLY ordinary non-severe rain within 10 mi (and no
+    // nearby radar confirms deep convection), suppress distant rotation hallucination.
+    let vetoedByCloserRadar = false;
+    if (!isTdwr && radarRangeMiRaw > 95.0) {
+      let sawCloserRain = false;
+      let sawCloserSevere = false;
+      for (const obs of nearObs) {
+        if (haversineMiles(lat, lon, obs.lat, obs.lon) <= CELL_CLUSTER_RADIUS_MI) {
+          if (obs.isNonSevereRain) sawCloserRain = true;
+          else sawCloserSevere = true;
+        }
+      }
+      if (sawCloserRain && !sawCloserSevere) {
+        vetoedByCloserRadar = true;
+      }
+    }
+
+    const hasRawTvs = rawTvs === 'TVS' || rawTvs === 'ETVS' || rawTvs === 'RETVS';
     const hasRawMeso = mesoRank > 0;
-    const hasDeepConvection = topKft >= 20 && (vil >= 15 || maxDbz >= 55 || maxSizeIn >= 0.75);
-    const tdwrConvectiveOk = !isTdwr || (maxDbz >= 58 && vil >= 15);
+
+    const tdwrConvectiveOk = !isTdwr || (vil >= 22 && topKft >= 24 && (maxDbz <= 0 || maxDbz >= 58.0));
+    const tvsCoreOk = topKft >= 20 && (maxDbz >= 53.0 || vil >= 18 || maxSizeIn >= 0.50 || posh >= 20);
+    const distantTvsOk =
+      !isDistantRadar || (topKft >= 26 && (vil >= 26 || maxDbz >= 57.0 || maxSizeIn >= 0.75 || posh >= 30));
+
+    const verifiedTvs =
+      hasRawTvs && !vetoedByCloserRadar && tdwrConvectiveOk && tvsCoreOk && distantTvsOk ? rawTvs : null;
+
+    const strongMesoCoreOk =
+      mesoRank >= 4 &&
+      topKft >= 25 &&
+      (maxDbz >= 55.0 || vil >= 24 || maxSizeIn >= 0.75 || posh >= 25) &&
+      (!isDistantRadar || (topKft >= 29 && vil >= 30 && (maxDbz <= 0 || maxDbz >= 57.0)));
+
+    const modMesoCoreOk =
+      mesoRank === 3 &&
+      !isDistantRadar &&
+      topKft >= 26 &&
+      vil >= 25 &&
+      (maxDbz >= 56.0 || maxSizeIn >= 0.75 || posh >= 25);
+
+    const verifiedMeso =
+      !vetoedByCloserRadar && tdwrConvectiveOk && (strongMesoCoreOk || modMesoCoreOk) ? rawMeso : null;
+
+    const isSevereCore =
+      !vetoedByCloserRadar &&
+      (
+        (maxSizeIn >= 0.75 && topKft >= 20 && vil >= 18) ||
+        (posh >= 50 && vil >= 22 && topKft >= 22) ||
+        (vil >= 32 && topKft >= 20 && (maxDbz <= 0 || maxDbz >= 55.0)) ||
+        (vil >= 35 && topKft >= 20) ||
+        (topKft >= 38 && maxDbz >= 55.0 && vil >= 20) ||
+        (maxDbz >= 60.0 && vil >= 24 && topKft >= 20)
+      );
+
+    const isStrongNear =
+      dist <= 85.0 &&
+      (
+        (topKft >= 15 && vil >= 12 && (maxDbz <= 0 || maxDbz >= 50.0)) ||
+        (topKft >= 12 && maxDbz >= 53.0 && vil >= 10) ||
+        (maxDbz >= 55.0 && vil >= 18)
+      );
+
+    const isStrongRegional =
+      dist <= 150.0 &&
+      (
+        (vil >= 20 && topKft >= 18 && (maxDbz <= 0 || maxDbz >= 52.0)) ||
+        (maxDbz >= 55.0 && vil >= 15 && topKft >= 16) ||
+        (maxSizeIn >= 0.50 && topKft >= 18)
+      );
 
     let threatLevel = 'STRONG';
     let threatScore = 1;
+    let dangerScore = 36;
     let color = '#facc15';
-    let verifiedTvs = null;
-    let verifiedMeso = null;
     let mesoFiltered = false;
 
-    if (hasRawTvs && (topKft >= 18 || vil >= 12 || maxDbz >= 52) && tdwrConvectiveOk) {
+    if (verifiedTvs) {
       threatLevel = 'TORNADO_TVS';
       threatScore = 4;
+      dangerScore = 96;
       color = '#ff2b4a';
-      verifiedTvs = rawTvs;
-      if (hasRawMeso && hasDeepConvection) verifiedMeso = rawMeso;
     } else if (
-      tdwrConvectiveOk &&
-      (
-        (hasRawMeso && mesoRank >= 3 && hasDeepConvection) ||
-        (hasRawMeso && mesoRank >= 2 && topKft >= 22 && vil >= 20 && maxDbz >= 58) ||
-        (maxSizeIn >= 1.5 && topKft >= 22 && vil >= 25)
-      )
+      verifiedMeso ||
+      (!vetoedByCloserRadar && maxSizeIn >= 1.50 && topKft >= 24 && vil >= 28 && tdwrConvectiveOk)
     ) {
       threatLevel = 'SUPERCELL';
       threatScore = 3;
+      dangerScore = 82;
       color = '#d946ef';
-      verifiedMeso = hasRawMeso ? rawMeso : null;
-    } else if (
-      (maxSizeIn >= 0.75 && topKft >= 18) ||
-      (posh >= 50 && vil >= 20) ||
-      (vil >= 35 && maxDbz >= 58) ||
-      (topKft >= 38 && maxDbz >= 55)
-    ) {
+    } else if (isSevereCore) {
       threatLevel = 'SEVERE';
       threatScore = 2;
+      dangerScore = 62;
       color = '#ff7a18';
       if (hasRawMeso) mesoFiltered = true;
-    } else {
-      // Only retain genuinely convective non-severe storms within 55 mi
-      if (dist > 55 || topKft < 18 || maxDbz < 50 || vil < 10) continue;
+    } else if (isStrongNear || isStrongRegional) {
       threatLevel = 'STRONG';
       threatScore = 1;
+      dangerScore = 36;
       color = '#facc15';
       if (hasRawMeso) mesoFiltered = true;
+    } else {
+      continue;
     }
 
     // 2. Verified Storm Motion (IEM drct = meteorological FROM -> moveTo = (drct + 180) % 360)
@@ -3976,12 +4100,11 @@ export function analyzeStormCells(stormCellsGeoJson, userLat, userLon, maxRadius
     const coneCoords = buildThreatConePolygon(lat, lon, moveToBearing, speedMph, 45);
     const vectorLine = buildMotionVectorLine(lat, lon, moveToBearing, speedMph, 45);
 
-    const obsQualityScore =
-      (!isTdwr ? 500 : 0) +
-      threatScore * 120 -
-      Math.min(radarRangeKm || 120, 320) * 0.8 +
-      vil * 1.5 +
-      maxDbz;
+    let pen = isTdwr ? -800 : 0;
+    if (radarRangeMiRaw > 110) pen -= 350;
+    else if (radarRangeMiRaw > 95) pen -= 180;
+    else if (radarRangeMiRaw > 0) pen += Math.max(0, 95 - radarRangeMiRaw) * 2.5;
+    const obsQualityScore = pen + dangerScore * 8.0 + vil * 1.5 + topKft + maxDbz;
 
     candidates.push({
       id: `${nexrad}_${p.storm_id || 'X'}`,
@@ -3993,6 +4116,7 @@ export function analyzeStormCells(stormCellsGeoJson, userLat, userLon, maxRadius
       lon,
       radarRangeKm,
       radarRangeMi,
+      vetoedByCloserRadar,
       tvs: verifiedTvs,
       meso: verifiedMeso,
       mesoRank,
@@ -4013,6 +4137,7 @@ export function analyzeStormCells(stormCellsGeoJson, userLat, userLon, maxRadius
       motionSummary,
       threatLevel,
       threatScore,
+      dangerScore,
       color,
       intercept,
       coneCoords,
@@ -4022,12 +4147,12 @@ export function analyzeStormCells(stormCellsGeoJson, userLat, userLon, maxRadius
     });
   }
 
-  // 3. Spatial Multi-Radar Deduplication (merge overlapping radar observations within 8 miles)
+  // 3. Spatial Multi-Radar Deduplication (merge overlapping radar observations within 10 miles)
   candidates.sort((a, b) => b.obsQualityScore - a.obsQualityScore);
   const clustered = [];
 
   for (const cand of candidates) {
-    const host = clustered.find((existing) => haversineMiles(existing.lat, existing.lon, cand.lat, cand.lon) <= 8);
+    const host = clustered.find((existing) => haversineMiles(existing.lat, existing.lon, cand.lat, cand.lon) <= CELL_CLUSTER_RADIUS_MI);
     if (!host) {
       clustered.push({ ...cand, confirmingRadars: [...cand.confirmingRadars] });
       continue;
@@ -4038,16 +4163,21 @@ export function analyzeStormCells(stormCellsGeoJson, userLat, userLon, maxRadius
       host.confirmingRadars.sort();
     }
 
-    // Merge verified maxima from non-TDWR WSR-88D confirmations (never degrade host primary coords/motion)
-    if (!cand.isTdwr) {
+    // Never let a TDWR or a much farther radar (>95 mi when host is <=85 mi) inflate threat
+    const allowUpgrade =
+      !cand.isTdwr &&
+      !(cand.radarRangeMi != null && cand.radarRangeMi > 95.0 && host.radarRangeMi != null && host.radarRangeMi > 0 && host.radarRangeMi <= NEAR_RADAR_VETO_MI);
+
+    if (allowUpgrade) {
       host.maxHailIn = Math.max(host.maxHailIn, cand.maxHailIn);
       host.vil = Math.max(host.vil, cand.vil);
       host.maxDbz = Math.max(host.maxDbz, cand.maxDbz);
       host.topKft = Math.max(host.topKft, cand.topKft);
       host.posh = Math.max(host.posh, cand.posh);
       host.poh = Math.max(host.poh, cand.poh);
-      if (cand.threatScore > host.threatScore) {
-        host.threatScore = cand.threatScore;
+      if (cand.dangerScore > host.dangerScore || cand.threatScore > host.threatScore) {
+        host.dangerScore = Math.max(host.dangerScore, cand.dangerScore);
+        host.threatScore = Math.max(host.threatScore, cand.threatScore);
         host.threatLevel = cand.threatLevel;
         host.color = cand.color;
         if (cand.tvs) host.tvs = cand.tvs;
@@ -4063,6 +4193,78 @@ export function analyzeStormCells(stormCellsGeoJson, userLat, userLon, maxRadius
   });
 
   return clustered.slice(0, 35);
+}
+
+/**
+ * Storm Watch high-frequency polling gate (Android ActiveStormMonitorService.isActiveStormWatchTrigger parity):
+ * Keeps 60s Storm Watch polling armed for CRITICAL/SEVERE warnings, Tornado Watch, Severe Thunderstorm Watch,
+ * or non-flood watches — never solely for an 18-hour areal Flood Watch.
+ */
+export function isActiveStormWatchTrigger(alert) {
+  if (!alert || alert.isExpired) return false;
+  if (alert.tier === 'CRITICAL' || alert.tier === 'SEVERE') return true;
+  if (alert.tier === 'WATCH') {
+    const ev = String(alert.event || '').toLowerCase();
+    if (ev.includes('flood watch') && !ev.includes('tornado') && !ev.includes('severe thunderstorm')) {
+      return false;
+    }
+    return true;
+  }
+  return false;
+}
+
+export const PROACTIVE_CELL_CORRIDOR_COOLDOWN_MS = 20 * 60 * 1000;
+
+/**
+ * Proactive storm-cell corridor cooldown + escalation evaluator (Android v1.6.9/v1.6.10 parity):
+ * - Enforces hard dangerScore >= 60 / threatScore >= 2 gate.
+ * - Prevents storm-ID churn spam via 20-minute corridor cooldown (`cell_corridor_any` + tier key).
+ * - Immediately bypasses corridor cooldown for TVS cells or strict threat-rank escalations.
+ */
+export function evaluateProactiveCellNotification(
+  cell,
+  notifiedMap = {},
+  nowMs = Date.now(),
+  cooldownMs = PROACTIVE_CELL_CORRIDOR_COOLDOWN_MS
+) {
+  if (!cell) return { shouldNotify: false, reason: 'missing_cell' };
+  const dangerScore = Number.isFinite(cell.dangerScore)
+    ? cell.dangerScore
+    : (cell.threatScore >= 4 ? 96 : cell.threatScore === 3 ? 82 : cell.threatScore === 2 ? 62 : 36);
+  if (dangerScore < 60 || (cell.threatScore ?? 0) < 2) {
+    return { shouldNotify: false, reason: 'below_threshold' };
+  }
+
+  const isTvs = Boolean(cell.tvs);
+  const cellRank = isTvs ? 3 : (dangerScore >= 80 || cell.threatLevel === 'SUPERCELL' ? 2 : 1);
+  const cellKey = `cell_${cell.id}`;
+  const cellFp = `${cell.threatLevel}_${cell.intercept?.verdict || 'NONE'}`;
+
+  const rec = notifiedMap?.[cellKey];
+  const idReady = !rec || rec.fp !== cellFp || !Number.isFinite(rec.ts) || (nowMs - rec.ts) >= cooldownMs;
+  if (!idReady) {
+    return { shouldNotify: false, reason: 'cell_cooldown' };
+  }
+
+  const corr = notifiedMap?.cell_corridor_any;
+  if (
+    !isTvs &&
+    corr &&
+    Number.isFinite(corr.ts) &&
+    (nowMs - corr.ts) < cooldownMs &&
+    cellRank <= (Number(corr.rank ?? corr.fp) || 0)
+  ) {
+    return { shouldNotify: false, reason: 'corridor_cooldown' };
+  }
+
+  return {
+    shouldNotify: true,
+    cellKey,
+    cellFp,
+    corridorKey: 'cell_corridor_any',
+    tierCorridorKey: `cell_corridor_${cell.threatLevel}`,
+    cellRank
+  };
 }
 
 /**
