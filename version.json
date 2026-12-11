@@ -1,7 +1,7 @@
 {
-  "versionCode": 21,
-  "versionName": "1.9.1",
+  "versionCode": 22,
+  "versionName": "1.9.2",
   "platform": "iOS / Web PWA",
-  "publishedAt": "2026-12-11T02:00:00Z",
-  "releaseNotes": "Tempest v1.9.1 (by J. Borden): NOAA OpenGeo CONUS QC national radar mosaic (eliminating low-zoom/light-precip clutter-filter dropouts while maintaining active visibility gating across frames) + ZDR N0X NOAA dual-pol fallback fix (zero HTTP 503 errors)."
+  "publishedAt": "2026-12-11T18:00:00Z",
+  "releaseNotes": "Tempest v1.9.2 (by J. Borden): Interactive Clickable 7-Day Forecast Deep-Dive Impact Analysis (Severe Thunderstorm Severity & Mode Forecasting + Bourgouin Winter Snow/Rain Ground-Sticking Surface Energy-Balance Impact Analysis across 168h multi-model ensemble)."
 }

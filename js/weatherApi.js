@@ -2018,7 +2018,7 @@ export async function fetchOpenMeteo(lat, lon, options = {}) {
     precipitation_unit: 'inch',
     timezone: 'auto',
     past_hours: '6',
-    forecast_days: '4',
+    forecast_days: '7',
     current: [
       'temperature_2m',
       'relative_humidity_2m',
@@ -2266,7 +2266,7 @@ export async function fetchOpenMeteoEnsemble(lat, lon, force = false, options = 
       precipitation_unit: 'inch',
       timezone: 'UTC',
       past_hours: '6',
-      forecast_days: '5'
+      forecast_days: '7'
     });
     return `${OPEN_METEO_BASE}?${params.toString()}`;
   };

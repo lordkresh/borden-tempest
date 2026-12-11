@@ -15,6 +15,7 @@ import {
   formatLocalTime,
   formatUtcClock,
   getCentralHour24,
+  getTimeZoneShortName,
   parseUtcTimestampMs
 } from './weatherApi.js';
 import { findNexradStationByCode } from './nexradStations.js';
@@ -863,7 +864,7 @@ export function buildMultiModelConsensus({
   const rawTimes = Array.isArray(hourly.time) ? hourly.time : [];
   const startIdx = rawTimes.length ? findWinterStartHourIndex(rawTimes, refNowMs, offsetSec) : 0;
 
-  const horizonCount = Math.min(72, rawTimes.length ? Math.max(0, rawTimes.length - startIdx) : 48);
+  const horizonCount = Math.min(168, rawTimes.length ? Math.max(0, rawTimes.length - startIdx) : 48);
   const floorHourMs = Math.floor(refNowMs / 3600000) * 3600000;
   const slotEpochMs = [];
   for (let h = 0; h < horizonCount; h++) {
@@ -967,26 +968,28 @@ export function buildMultiModelConsensus({
       if (nws.visibilityMi != null) visCandidates.push(nws.visibilityMi);
 
       const st = modelStats.NWS;
-      if (nwsTempVal != null) {
-        st.validCount++;
-        if (nwsTempVal < st.minTemp72hF) st.minTemp72hF = nwsTempVal;
-        if (h < 48) {
-          st.validHours48++;
-          if (nwsTempVal < st.minTemp48hF) st.minTemp48hF = nwsTempVal;
-          if (nwsTempVal > st.maxTemp48hF) st.maxTemp48hF = nwsTempVal;
+      if (h < 72) {
+        if (nwsTempVal != null) {
+          st.validCount++;
+          if (nwsTempVal < st.minTemp72hF) st.minTemp72hF = nwsTempVal;
+          if (h < 48) {
+            st.validHours48++;
+            if (nwsTempVal < st.minTemp48hF) st.minTemp48hF = nwsTempVal;
+            if (nwsTempVal > st.maxTemp48hF) st.maxTemp48hF = nwsTempVal;
+          }
+        } else if (nws.qpfIn != null || nws.snowIn != null || nws.iceIn != null) {
+          st.validCount++;
         }
-      } else if (nws.qpfIn != null || nws.snowIn != null || nws.iceIn != null) {
-        st.validCount++;
+        if (h < 48) {
+          if (nws.qpfIn != null) st.qpf48hIn += nws.qpfIn;
+          if (nws.snowIn != null) st.snow48hIn += nws.snowIn;
+          if (nws.iceIn != null) st.ice48hIn += nws.iceIn;
+          const gVal = nws.gustMph ?? nws.windMph ?? 0;
+          if (gVal > st.peakGust48hMph) st.peakGust48hMph = gVal;
+        }
+        if (nws.snowIn != null) st.snow72hIn += nws.snowIn;
+        if (nws.iceIn != null) st.ice72hIn += nws.iceIn;
       }
-      if (h < 48) {
-        if (nws.qpfIn != null) st.qpf48hIn += nws.qpfIn;
-        if (nws.snowIn != null) st.snow48hIn += nws.snowIn;
-        if (nws.iceIn != null) st.ice48hIn += nws.iceIn;
-        const gVal = nws.gustMph ?? nws.windMph ?? 0;
-        if (gVal > st.peakGust48hMph) st.peakGust48hMph = gVal;
-      }
-      if (nws.snowIn != null) st.snow72hIn += nws.snowIn;
-      if (nws.iceIn != null) st.ice72hIn += nws.iceIn;
     }
 
     for (const spec of activeOmSpecs) {
@@ -1022,7 +1025,7 @@ export function buildMultiModelConsensus({
       }
 
       const st = modelStats[spec.name];
-      if (tVal != null) {
+      if (h < 72 && tVal != null) {
         st.validCount++;
         if (tVal < st.minTemp72hF) st.minTemp72hF = tVal;
         if (h < 48) {
@@ -1086,6 +1089,86 @@ export function buildMultiModelConsensus({
     const isDayVal = getEnsembleSeriesValue(hourly, units, 'is_day', ['ncep_hrrr_conus', 'ecmwf_ifs025', 'ecmwf_aifs025_single', 'icon_global', 'gfs_global', ''], i)
       ?? toFiniteNumber(fallbackHourly.is_day?.[fi]);
 
+    // Extended physical profile fields (soil, upper-air sounding, CAPE, shear winds, solar, rain, frz level)
+    // across full 168h horizon so multi-day period deep-dive analysis matches Day 1-3 precision.
+    const omPriority = ['ncep_hrrr_conus', 'ncep_nbm_conus', 'ecmwf_ifs025', 'ecmwf_aifs025_single', 'icon_global', 'gfs_global', ''];
+    const globalOrder = ['ecmwf_ifs025', 'ecmwf_aifs025_single', 'icon_global', 'gfs_global'];
+    const pickUpperScalar = (field, conv, defUnit) => {
+      let gSum = 0;
+      let gCnt = 0;
+      for (const suf of globalOrder) {
+        const v = getEnsembleSeriesValue(hourly, units, field, [suf], i, conv, defUnit);
+        if (v != null && Number.isFinite(v)) { gSum += v; gCnt++; }
+      }
+      const gMean = gCnt > 0 ? gSum / gCnt : null;
+      const hrrr = getEnsembleSeriesValue(hourly, units, field, ['ncep_hrrr_conus'], i, conv, defUnit);
+      if (h <= 42 && hrrr != null && Number.isFinite(hrrr)) {
+        return gMean != null ? (0.65 * hrrr + 0.35 * gMean) : hrrr;
+      }
+      return gMean ?? hrrr ?? conv(fallbackHourly[field]?.[fi], fallbackUnits[field] || defUnit);
+    };
+    const pickUpperDir = (field) => {
+      if (h <= 42) {
+        const hrrr = getEnsembleSeriesValue(hourly, units, field, ['ncep_hrrr_conus'], i);
+        if (hrrr != null && Number.isFinite(hrrr)) return hrrr;
+      }
+      let sx = 0;
+      let cx = 0;
+      let cnt = 0;
+      for (const suf of globalOrder) {
+        const deg = getEnsembleSeriesValue(hourly, units, field, [suf], i);
+        if (deg != null && Number.isFinite(deg)) {
+          const rad = (deg * Math.PI) / 180;
+          sx += Math.sin(rad);
+          cx += Math.cos(rad);
+          cnt++;
+        }
+      }
+      if (cnt > 0 && Math.hypot(sx, cx) >= 1e-6) {
+        return (((Math.atan2(sx, cx) * 180) / Math.PI) % 360 + 360) % 360;
+      }
+      return getEnsembleSeriesValue(hourly, units, field, omPriority, i) ?? toFiniteNumber(fallbackHourly[field]?.[fi]);
+    };
+    const defTUnit = units.temperature_2m || units.temperature_2m_ecmwf_ifs025 || fallbackUnits.temperature_2m || '°F';
+    const defWUnit = units.wind_speed_10m || units.wind_speed_500hPa_ecmwf_ifs025 || fallbackUnits.wind_speed_10m || 'mp/h';
+    const defPUnit = units.precipitation || units.precipitation_ecmwf_ifs025 || fallbackUnits.precipitation || 'inch';
+    const defFrzUnit = normalizeUnitCode(units.freezing_level_height_ncep_hrrr_conus || units.freezing_level_height_ecmwf_ifs025 || units.freezing_level_height || fallbackUnits.freezing_level_height || 'm');
+    const soilOrder = ['ecmwf_ifs025', 'ecmwf_aifs025_single', 'icon_global', ''];
+    const soil0Val = getEnsembleSeriesValue(hourly, units, 'soil_temperature_0cm', soilOrder, i, convertTempToF, defTUnit)
+      ?? convertTempToF(fallbackHourly.soil_temperature_0cm?.[fi], fallbackUnits.soil_temperature_0cm || defTUnit);
+    const soil6Val = getEnsembleSeriesValue(hourly, units, 'soil_temperature_6cm', soilOrder, i, convertTempToF, defTUnit)
+      ?? convertTempToF(fallbackHourly.soil_temperature_6cm?.[fi], fallbackUnits.soil_temperature_6cm || defTUnit);
+    const swVal = Math.max(0,
+      getEnsembleSeriesValue(hourly, units, 'shortwave_radiation', h <= 42 ? omPriority : ['ecmwf_ifs025', 'ecmwf_aifs025_single', 'icon_global', 'gfs_global', 'ncep_hrrr_conus', 'ncep_nbm_conus', ''], i)
+      ?? toFiniteNumber(fallbackHourly.shortwave_radiation?.[fi])
+      ?? 0
+    );
+    const frzRaw = getEnsembleSeriesValue(hourly, units, 'freezing_level_height', ['ncep_hrrr_conus', 'gfs_global', 'ecmwf_ifs025', 'icon_global', ''], i)
+      ?? toFiniteNumber(fallbackHourly.freezing_level_height?.[fi]);
+    const freezingLevelFtVal = frzRaw != null
+      ? Math.max(0, Math.round((defFrzUnit.includes('ft') || defFrzUnit.includes('feet')) ? frzRaw : mToFeet(frzRaw)))
+      : null;
+    const rainSub = Math.max(0,
+      getEnsembleSeriesValue(hourly, units, 'rain', omPriority, i, convertPrecipToInches, defPUnit)
+      ?? convertPrecipToInches(fallbackHourly.rain?.[fi], fallbackUnits.rain || defPUnit)
+      ?? 0
+    );
+    const showersSub = Math.max(0,
+      getEnsembleSeriesValue(hourly, units, 'showers', omPriority, i, convertPrecipToInches, defPUnit)
+      ?? convertPrecipToInches(fallbackHourly.showers?.[fi], fallbackUnits.showers || defPUnit)
+      ?? 0
+    );
+    const rainInVal = (rainSub + showersSub) > 0
+      ? (rainSub + showersSub)
+      : Math.max(0, Math.max(0, rawQpfIn) - Math.max(0, rawSnowAloftIn) / 10.0);
+    const rawCape = pickUpperScalar('cape', (v) => toFiniteNumber(v), '');
+    const rawCin = pickUpperScalar('convective_inhibition', (v) => toFiniteNumber(v), '');
+    const rawLi = pickUpperScalar('lifted_index', (v) => toFiniteNumber(v), '');
+    const h700Def = units.geopotential_height_700hPa || units.geopotential_height_700hPa_ecmwf_ifs025 || fallbackUnits.geopotential_height_700hPa || 'm';
+    const h500Def = units.geopotential_height_500hPa || units.geopotential_height_500hPa_ecmwf_ifs025 || fallbackUnits.geopotential_height_500hPa || 'm';
+    const pMslVal = getEnsembleSeriesValue(hourly, units, 'pressure_msl', omPriority, i, convertPressureToHpa, 'hPa')
+      ?? toFiniteNumber(fallbackHourly.pressure_msl?.[fi]);
+
     if (h <= 18) {
       tMapsByHour[h] = tMap;
       tdMapsByHour[h] = tdMap;
@@ -1099,10 +1182,12 @@ export function buildMultiModelConsensus({
       rawTempF,
       rawDewF,
       rawQpfIn: Math.max(0, rawQpfIn),
+      rainIn: Math.max(0, rainInVal),
       popPct: Math.round(clampNum(rawPopPct, 0, 100)),
       snowAloftIn: Math.max(0, rawSnowAloftIn),
       rawWindMph: Math.max(0, rawWindMph),
       rawGustMph: Math.max(0, rawGustMph),
+      windDirDeg: pickUpperDir('wind_direction_10m'),
       skyCoverPct: rawSkyPct != null ? Math.round(clampNum(rawSkyPct, 0, 100)) : null,
       rawAppF,
       visibilityMi: visCandidates.length ? Math.min(...visCandidates) : 10.0,
@@ -1110,7 +1195,29 @@ export function buildMultiModelConsensus({
       wmoCode,
       isDay: isDayVal != null ? isDayVal >= 0.5 : null,
       modelTempSpreadF: Number(modelTempSpreadF.toFixed(1)),
-      nwsGridSlot: nws
+      nwsGridSlot: nws,
+      pressureHpa: pMslVal != null ? Number(pMslVal.toFixed(1)) : null,
+      temp925F: pickUpperScalar('temperature_925hPa', convertTempToF, defTUnit),
+      temp850F: pickUpperScalar('temperature_850hPa', convertTempToF, defTUnit),
+      temp700F: pickUpperScalar('temperature_700hPa', convertTempToF, defTUnit),
+      temp500F: pickUpperScalar('temperature_500hPa', convertTempToF, defTUnit),
+      height700M: pickUpperScalar('geopotential_height_700hPa', convertHeightToMeters, h700Def),
+      height500M: pickUpperScalar('geopotential_height_500hPa', convertHeightToMeters, h500Def),
+      wind925Kt: pickUpperScalar('wind_speed_925hPa', convertWindToKt, defWUnit),
+      windDir925Deg: pickUpperDir('wind_direction_925hPa'),
+      wind850Kt: pickUpperScalar('wind_speed_850hPa', convertWindToKt, defWUnit),
+      windDir850Deg: pickUpperDir('wind_direction_850hPa'),
+      wind700Kt: pickUpperScalar('wind_speed_700hPa', convertWindToKt, defWUnit),
+      windDir700Deg: pickUpperDir('wind_direction_700hPa'),
+      wind500Kt: pickUpperScalar('wind_speed_500hPa', convertWindToKt, defWUnit),
+      windDir500Deg: pickUpperDir('wind_direction_500hPa'),
+      cape: rawCape != null ? Math.max(0, Math.round(rawCape)) : null,
+      cin: rawCin != null ? Math.round(rawCin) : null,
+      liftedIndex: rawLi != null ? Number(rawLi.toFixed(1)) : null,
+      soil0cmF: soil0Val != null ? Number(soil0Val.toFixed(1)) : null,
+      soil6cmF: soil6Val != null ? Number(soil6Val.toFixed(1)) : null,
+      shortwaveWm2: Number(swVal.toFixed(1)),
+      freezingLevelFt: freezingLevelFtVal
     });
   }
 
@@ -1219,9 +1326,11 @@ export function buildMultiModelConsensus({
       feelsLikeF: feelsLikeF != null ? Number(feelsLikeF.toFixed(1)) : null,
       popPct: slot.popPct,
       qpfIn: Number(slot.rawQpfIn.toFixed(3)),
+      rainIn: Number((slot.rainIn ?? 0).toFixed(3)),
       snowAloftIn: Number(slot.snowAloftIn.toFixed(3)),
       windMph: Number(windMph.toFixed(1)),
       gustMph: Number(gustMph.toFixed(1)),
+      windDirDeg: slot.windDirDeg != null ? Number(slot.windDirDeg.toFixed(0)) : null,
       skyCoverPct: slot.skyCoverPct,
       visibilityMi: Number(visMi.toFixed(1)),
       thunderProbPct: slot.thunderProbPct,
@@ -1229,7 +1338,29 @@ export function buildMultiModelConsensus({
       isDay: slot.isDay,
       mosDeltaAppliedF: Number(dTempF.toFixed(2)),
       modelTempSpreadF: slot.modelTempSpreadF,
-      nwsGridSlot: slot.nwsGridSlot
+      nwsGridSlot: slot.nwsGridSlot,
+      pressureHpa: slot.pressureHpa ?? null,
+      temp925F: slot.temp925F != null ? Number(slot.temp925F.toFixed(1)) : null,
+      temp850F: slot.temp850F != null ? Number(slot.temp850F.toFixed(1)) : null,
+      temp700F: slot.temp700F != null ? Number(slot.temp700F.toFixed(1)) : null,
+      temp500F: slot.temp500F != null ? Number(slot.temp500F.toFixed(1)) : null,
+      height700M: slot.height700M != null ? Number(slot.height700M.toFixed(0)) : null,
+      height500M: slot.height500M != null ? Number(slot.height500M.toFixed(0)) : null,
+      wind925Kt: slot.wind925Kt != null ? Number(slot.wind925Kt.toFixed(1)) : null,
+      windDir925Deg: slot.windDir925Deg != null ? Number(slot.windDir925Deg.toFixed(0)) : null,
+      wind850Kt: slot.wind850Kt != null ? Number(slot.wind850Kt.toFixed(1)) : null,
+      windDir850Deg: slot.windDir850Deg != null ? Number(slot.windDir850Deg.toFixed(0)) : null,
+      wind700Kt: slot.wind700Kt != null ? Number(slot.wind700Kt.toFixed(1)) : null,
+      windDir700Deg: slot.windDir700Deg != null ? Number(slot.windDir700Deg.toFixed(0)) : null,
+      wind500Kt: slot.wind500Kt != null ? Number(slot.wind500Kt.toFixed(1)) : null,
+      windDir500Deg: slot.windDir500Deg != null ? Number(slot.windDir500Deg.toFixed(0)) : null,
+      cape: slot.cape,
+      cin: slot.cin,
+      liftedIndex: slot.liftedIndex,
+      soil0cmF: slot.soil0cmF,
+      soil6cmF: slot.soil6cmF,
+      shortwaveWm2: slot.shortwaveWm2 ?? 0,
+      freezingLevelFt: slot.freezingLevelFt
     };
   });
 
@@ -4852,4 +4983,832 @@ export function filterAndDeduplicateAlerts(features, userLat = null, userLon = n
     if (bIn !== aIn) return bIn - aIn;
     return (b.sentMs ?? 0) - (a.sentMs ?? 0);
   });
+}
+
+function localCalendarDayEpochMs(epochMs, timeZone) {
+  try {
+    const parts = new Intl.DateTimeFormat('en-US', {
+      timeZone,
+      year: 'numeric',
+      month: '2-digit',
+      day: '2-digit'
+    }).formatToParts(new Date(epochMs));
+    const y = Number(parts.find((p) => p.type === 'year')?.value);
+    const m = Number(parts.find((p) => p.type === 'month')?.value);
+    const d = Number(parts.find((p) => p.type === 'day')?.value);
+    if (Number.isFinite(y) && Number.isFinite(m) && Number.isFinite(d)) {
+      return Date.UTC(y, m - 1, d);
+    }
+  } catch {
+    // fallback below
+  }
+  const dt = new Date(epochMs);
+  return Date.UTC(dt.getUTCFullYear(), dt.getUTCMonth(), dt.getUTCDate());
+}
+
+function computeHourlyKinematics(ch) {
+  const cape = Math.max(0, toFiniteNumber(ch.cape) ?? 0);
+  const cin = toFiniteNumber(ch.cin) ?? 0;
+  const liftedIndex = toFiniteNumber(ch.liftedIndex) ?? 0;
+  const tempF = toFiniteNumber(ch.tempF) ?? 65;
+  const dewF = toFiniteNumber(ch.dewpointF) ?? (tempF - 8);
+  const sfcPressureHpa = toFiniteNumber(ch.pressureHpa) ?? 1008;
+  const w10Kt = mphToKt(Math.max(0, toFiniteNumber(ch.windMph) ?? 0));
+  const d10Deg = toFiniteNumber(ch.windDirDeg) ?? 180;
+  const w850Kt = Math.max(0, toFiniteNumber(ch.wind850Kt) ?? w10Kt);
+  const d850Deg = toFiniteNumber(ch.windDir850Deg) ?? d10Deg;
+  const w500Kt = Math.max(0, toFiniteNumber(ch.wind500Kt) ?? w850Kt);
+  const d500Deg = toFiniteNumber(ch.windDir500Deg) ?? d850Deg;
+
+  const [u0, v0] = windComponentsKt(w10Kt, d10Deg);
+  const [u850, v850] = windComponentsKt(w850Kt, d850Deg);
+  const [u500, v500] = windComponentsKt(w500Kt, d500Deg);
+  const [u925, v925] = (ch.wind925Kt != null && ch.windDir925Deg != null)
+    ? windComponentsKt(Math.max(0, ch.wind925Kt), ch.windDir925Deg)
+    : [(u0 + u850) * 0.5, (v0 + v850) * 0.5];
+  const [u700, v700] = (ch.wind700Kt != null && ch.windDir700Deg != null)
+    ? windComponentsKt(Math.max(0, ch.wind700Kt), ch.windDir700Deg)
+    : [(u850 + u500) * 0.5, (v850 + v500) * 0.5];
+
+  const lowShearKt = Math.hypot(u850 - u0, v850 - v0);
+  const shear0to3KmKt = Math.hypot(u700 - u0, v700 - v0);
+  const deepShearKt = Math.hypot(u500 - u0, v500 - v0);
+
+  const meanU = ((0.375 * u0 + 0.75 * u925 + 1.125 * u850 + 2.15 * u700 + 1.4 * u500) / 5.8) * KT_TO_MS;
+  const meanV = ((0.375 * v0 + 0.75 * v925 + 1.125 * v850 + 2.15 * v700 + 1.4 * v500) / 5.8) * KT_TO_MS;
+  const shrU = (u500 - u0) * KT_TO_MS;
+  const shrV = (v500 - v0) * KT_TO_MS;
+  const shrMag = Math.hypot(shrU, shrV);
+  const devScale = shrMag >= 0.1 ? 7.5 : 0;
+  const denom = shrMag >= 0.1 ? shrMag : 1;
+  const cx = meanU + devScale * (shrV / denom);
+  const cy = meanV + devScale * (-shrU / denom);
+
+  const u1km = (u925 + (u850 - u925) * (0.25 / 0.75)) * KT_TO_MS;
+  const v1km = (v925 + (v850 - v925) * (0.25 / 0.75)) * KT_TO_MS;
+  const srh0to1 = Math.max(0, integrateSrh([[u0 * KT_TO_MS, v0 * KT_TO_MS], [u925 * KT_TO_MS, v925 * KT_TO_MS], [u1km, v1km]], cx, cy));
+  const srh0to3 = Math.max(0, integrateSrh([[u0 * KT_TO_MS, v0 * KT_TO_MS], [u925 * KT_TO_MS, v925 * KT_TO_MS], [u850 * KT_TO_MS, v850 * KT_TO_MS], [u700 * KT_TO_MS, v700 * KT_TO_MS]], cx, cy));
+
+  const tempC = fToC(tempF) ?? 18.3;
+  const dewC = fToC(dewF) ?? 10.0;
+  const dewDepC = Math.max(0, tempC - dewC);
+  const lclMeters = Math.max(50, Math.min(5000, Math.round(125 * dewDepC)));
+  const mixingRatioGkg = computeMixingRatioGkg(dewC, sfcPressureHpa);
+
+  const t700C = ch.temp700F != null ? fToC(ch.temp700F) : null;
+  const t500C = ch.temp500F != null ? fToC(ch.temp500F) : null;
+  let lr75 = 5.8;
+  if (t700C != null && t500C != null && ch.height700M != null && ch.height500M != null && (ch.height500M - ch.height700M) > 500) {
+    const rawLr = (t700C - t500C) / ((ch.height500M - ch.height700M) / 1000);
+    if (Number.isFinite(rawLr)) lr75 = Math.max(3.5, Math.min(11.0, rawLr));
+  } else if (t700C != null && t500C != null) {
+    const approxLr = (t700C - t500C) / 2.6;
+    if (Number.isFinite(approxLr)) lr75 = Math.max(3.5, Math.min(11.0, approxLr));
+  }
+
+  const bulkShearMs = deepShearKt * KT_TO_MS;
+  const lclTerm = lclMeters > 2000 ? 0 : lclMeters < 1000 ? 1 : (2000 - lclMeters) / 1000;
+  const stpShearTerm = bulkShearMs < 12.5 ? 0 : bulkShearMs > 30 ? 1.5 : bulkShearMs / 20;
+  const scpShearTerm = bulkShearMs < 10 ? 0 : Math.min(1.0, bulkShearMs / 20);
+  const cinAbs = Math.abs(cin);
+  const cinTerm = cinAbs >= 200 ? 0 : cinAbs <= 50 ? 1 : (200 - cinAbs) / 150;
+  const scpCinTerm = cinAbs >= 200 ? 0 : cinAbs <= 40 ? 1 : (200 - cinAbs) / 160;
+  const stp = Math.round(Math.min(12, Math.max(0, (cape / 1500) * lclTerm * (srh0to1 / 150) * stpShearTerm * cinTerm)) * 10) / 10;
+  const scp = Math.round(Math.min(25, Math.max(0, (cape / 1000) * (srh0to3 / 50) * scpShearTerm * scpCinTerm)) * 10) / 10;
+  const ehi0to1 = Math.round(Math.min(10, Math.max(0, (cape * srh0to1) / 160000)) * 10) / 10;
+  const ship = computeSpcShip({ cape, mixingRatioGkg, lapseRate700to500: lr75, temp500C: t500C ?? -10, bulkShear0to6Ms: bulkShearMs });
+  const rawDcape = dewDepC * 45 + Math.max(0, lr75 - 5.5) * 220 + Math.min(500, cape * 0.25);
+  const dcape = cape >= 200 && Number.isFinite(rawDcape) ? Math.round(Math.max(0, Math.min(1800, rawDcape))) : 0;
+
+  return {
+    epochMs: ch.epochMs,
+    cape,
+    cin,
+    liftedIndex,
+    dewF,
+    gustMph: Math.max(0, toFiniteNumber(ch.gustMph) ?? toFiniteNumber(ch.windMph) ?? 0),
+    thunderProbPct: Math.max(0, toFiniteNumber(ch.thunderProbPct) ?? 0),
+    lowShearKt: Math.round(lowShearKt),
+    shear0to3KmKt: Math.round(shear0to3KmKt),
+    deepShearKt: Math.round(deepShearKt),
+    srh0to1: Math.round(srh0to1),
+    srh0to3: Math.round(srh0to3),
+    lclMeters,
+    lr75: Number(lr75.toFixed(1)),
+    stp,
+    scp,
+    ship,
+    ehi0to1,
+    dcape
+  };
+}
+
+function periodSlotPTypeColor(pType) {
+  switch (pType) {
+    case 'FREEZING_RAIN': return '#ec4899';
+    case 'SLEET': return '#a855f7';
+    case 'ACCUMULATING_SNOW':
+    case 'SNOW': return '#38bdf8';
+    case 'WET_SNOW_MELTING': return '#818cf8';
+    case 'WINTRY_MIX': return '#6366f1';
+    case 'REFREEZE': return '#22d3ee';
+    case 'COLD_RAIN':
+    case 'RAIN': return '#0ea5e9';
+    case 'DRY_FREEZE': return '#475569';
+    default: return '#64748b';
+  }
+}
+
+function periodSlotPTypeLabel(pType) {
+  switch (pType) {
+    case 'FREEZING_RAIN': return 'Freezing Rain';
+    case 'SLEET': return 'Sleet';
+    case 'ACCUMULATING_SNOW':
+    case 'SNOW': return 'Snow (Sticks)';
+    case 'WET_SNOW_MELTING': return 'Wet Snow (Melts)';
+    case 'WINTRY_MIX': return 'Rain / Snow Mix';
+    case 'REFREEZE': return 'Black Ice Refreeze';
+    case 'COLD_RAIN': return 'Cold Rain';
+    case 'RAIN': return 'Rain';
+    case 'DRY_FREEZE': return 'Freeze';
+    default: return 'Dry / Fair';
+  }
+}
+
+/**
+ * Full Per-Day / Per-Period Impact & Severity Analyzer (v1.9.2, 1:1 parity with Android DailyForecastDetailAnalyzer):
+ *  - Slices 168h multi-model consensus hourly data (+6h antecedent window) for any clicked 7-day NWS period.
+ *  - Evaluates Bourgouin thermal column + surface energy-balance ground-sticking truth (0cm/6cm soil, wet-bulb, solar, rain mix).
+ *  - Evaluates thunderstorm severity (CAPE, 0-6/0-3km shear, SRH, STP/SCP/SHIP/DCAPE, Convective Mode, Tornado/Hail/Wind, SPC Day 1-3).
+ */
+export function analyzeDailyForecastPeriod({
+  period = null,
+  periodIndex = 0,
+  consensus = null,
+  multiDaySpc = null,
+  wssi = null,
+  groundFreezeThresholdF = 32,
+  timeZone = DEFAULT_TIME_ZONE,
+  nowMs = Date.now()
+} = {}) {
+  const safePeriod = period || {};
+  const tz = consensus?.timeZone || timeZone || DEFAULT_TIME_ZONE;
+  const refNowMs = Number.isFinite(nowMs) ? nowMs : Date.now();
+  const freezeThreshF = toFiniteNumber(groundFreezeThresholdF) ?? 32;
+  const tzShort = getTimeZoneShortName(refNowMs, tz);
+
+  let startMs = parseUtcTimestampMs(safePeriod.startTime);
+  let endMs = parseUtcTimestampMs(safePeriod.endTime);
+  if (startMs == null) {
+    startMs = Math.floor(refNowMs / 3600000) * 3600000 + Math.max(0, periodIndex) * 12 * 3600000;
+  }
+  if (endMs == null || endMs <= startMs) {
+    endMs = startMs + 12 * 3600000;
+  }
+
+  const dayOffset = Math.max(0, Math.round((localCalendarDayEpochMs(startMs, tz) - localCalendarDayEpochMs(refNowMs, tz)) / 86400000));
+  const allHours = Array.isArray(consensus?.hourly) ? consensus.hourly : [];
+  const prevHours = allHours.filter((h) => h && h.epochMs >= (startMs - 6 * 3600000) && h.epochMs < startMs);
+  const matchedHours = allHours.filter((h) => h && h.epochMs >= startMs && h.epochMs < endMs);
+
+  const shortTxt = String(safePeriod.shortForecast || '');
+  const detailTxt = String(safePeriod.detailedForecast || '');
+  const combinedTxt = `${shortTxt} ${detailTxt}`.trim();
+  const textWintry = /\b(snow|sleet|freez|ice|wintr|flurr|blizzard|frost)/i.test(combinedTxt);
+  const textStorm = /\b(thunder|t-?storm|severe|tornado|hail|squall)/i.test(combinedTxt);
+  const textSevere = /\b(severe|tornado|damaging|destructive|large hail)/i.test(combinedTxt);
+
+  // Seed antecedent surface moisture ring from prev 6h for Black-Ice Refreeze detection
+  const liquidRing = new Array(8).fill(0);
+  const windRing = new Array(4).fill(0);
+  let ringIdx = 0;
+  let dryStreak = 0;
+  let antecedentLiquidIn = 0;
+  for (const ph of prevHours) {
+    const q = Math.max(0, toFiniteNumber(ph.qpfIn) ?? 0);
+    const sn = Math.max(0, toFiniteNumber(ph.snowAloftIn) ?? 0);
+    const tF = toFiniteNumber(ph.tempF) ?? 40;
+    const isLiq = q >= 0.005 && (tF > 32.0 || sn < q * 4.0);
+    liquidRing[ringIdx % 8] = isLiq ? q : 0;
+    windRing[ringIdx % 4] = Math.max(0, toFiniteNumber(ph.windMph) ?? 0);
+    dryStreak = q < 0.004 ? dryStreak + 1 : 0;
+    if (isLiq) antecedentLiquidIn += q;
+    ringIdx++;
+  }
+
+  // Evaluate Winter Physics & General Summary across matchedHours
+  let tempMinF = null;
+  let tempMaxF = null;
+  let dewMinF = null;
+  let dewMaxF = null;
+  let feelsMinF = null;
+  let feelsMaxF = null;
+  let peakPopPct = toFiniteNumber(safePeriod.probabilityOfPrecipitation?.value ?? safePeriod.probabilityOfPrecipitation) ?? 0;
+  let totalQpfIn = 0;
+  let peakWindMph = 0;
+  let peakGustMph = 0;
+  let minVisibilityMi = 10.0;
+
+  let grassPackIn = 0;
+  let roadPackIn = 0;
+  let peakGrassIn = 0;
+  let peakRoadIn = 0;
+  let aloftSnowIn = 0;
+  let glazeIceIn = 0;
+  let rainIn = 0;
+  let minSoil0cmF = null;
+  let maxSoil0cmF = null;
+  let minSoil6cmF = null;
+  let minAirWintryF = null;
+  let minWetBulbF = null;
+  let min850F = null;
+  let max850F = null;
+  let minFreezingLevelFt = null;
+  let peakWarmNosePa = 0;
+  let maxSolarDuringPrecipWm2 = 0;
+  let hoursBelowFreezing = 0;
+  let hasBlackIceRefreeze = false;
+  let firstWintryLabel = null;
+  let lastWintryLabel = null;
+  let firstStickLabel = null;
+  let lastStickLabel = null;
+  let hasAnyWintryHour = false;
+
+  const timeline = [];
+  const stormSamples = [];
+
+  for (const ch of matchedHours) {
+    const airF = toFiniteNumber(ch.tempF) ?? 50;
+    const dewF = toFiniteNumber(ch.dewpointF) ?? (airF - 6);
+    const twF = toFiniteNumber(ch.wetBulbF) ?? computeWetBulbF(airF, toFiniteNumber(ch.rhPct) ?? 75);
+    const feelsF = toFiniteNumber(ch.feelsLikeF) ?? airF;
+    const qpf = Math.max(0, toFiniteNumber(ch.qpfIn) ?? 0);
+    const snowRaw = Math.max(0, toFiniteNumber(ch.snowAloftIn) ?? 0);
+    const rainRaw = Math.max(0, toFiniteNumber(ch.rainIn) ?? 0);
+    const wMph = Math.max(0, toFiniteNumber(ch.windMph) ?? 0);
+    const gMph = Math.max(wMph, toFiniteNumber(ch.gustMph) ?? wMph);
+    const pop = Math.max(0, Math.min(100, Math.round(toFiniteNumber(ch.popPct) ?? 0)));
+    const vis = Math.max(0, toFiniteNumber(ch.visibilityMi) ?? 10.0);
+    const swRad = Math.max(0, toFiniteNumber(ch.shortwaveWm2) ?? 0);
+    const isDay = ch.isDay != null ? Boolean(ch.isDay) : swRad >= 15;
+    const s0 = toFiniteNumber(ch.soil0cmF);
+    const s6 = toFiniteNumber(ch.soil6cmF);
+    const effSoil0 = s0 != null ? s0 : (airF + 1.5);
+    const effSoil6 = s6 != null ? s6 : (effSoil0 + 1.5);
+    const t925 = toFiniteNumber(ch.temp925F);
+    const t850 = toFiniteNumber(ch.temp850F);
+    const t700 = toFiniteNumber(ch.temp700F);
+
+    if (tempMinF == null || airF < tempMinF) tempMinF = airF;
+    if (tempMaxF == null || airF > tempMaxF) tempMaxF = airF;
+    if (dewMinF == null || dewF < dewMinF) dewMinF = dewF;
+    if (dewMaxF == null || dewF > dewMaxF) dewMaxF = dewF;
+    if (feelsMinF == null || feelsF < feelsMinF) feelsMinF = feelsF;
+    if (feelsMaxF == null || feelsF > feelsMaxF) feelsMaxF = feelsF;
+    if (pop > peakPopPct) peakPopPct = pop;
+    totalQpfIn += qpf;
+    if (wMph > peakWindMph) peakWindMph = wMph;
+    if (gMph > peakGustMph) peakGustMph = gMph;
+    if (vis < minVisibilityMi) minVisibilityMi = vis;
+    if (airF <= 32.0) hoursBelowFreezing++;
+
+    if (minSoil0cmF == null || effSoil0 < minSoil0cmF) minSoil0cmF = effSoil0;
+    if (maxSoil0cmF == null || effSoil0 > maxSoil0cmF) maxSoil0cmF = effSoil0;
+    if (minSoil6cmF == null || effSoil6 < minSoil6cmF) minSoil6cmF = effSoil6;
+    if (minWetBulbF == null || twF < minWetBulbF) minWetBulbF = twF;
+    if (t850 != null) {
+      if (min850F == null || t850 < min850F) min850F = t850;
+      if (max850F == null || t850 > max850F) max850F = t850;
+    }
+    if (ch.freezingLevelFt != null) {
+      if (minFreezingLevelFt == null || ch.freezingLevelFt < minFreezingLevelFt) {
+        minFreezingLevelFt = ch.freezingLevelFt;
+      }
+    }
+
+    let effPriorLiquid = liquidRing.reduce((a, b) => a + b, 0);
+    const meanW4 = windRing.reduce((a, b) => a + b, 0) / 4;
+    if (dryStreak >= 4 && meanW4 >= 15.0) effPriorLiquid *= 0.35;
+
+    const bourgouin = computeBourgouinAreas({ airTempF: airF, wetBulbF: twF, temp925F: t925, temp850F: t850, temp700F: t700 });
+    const slotSlr = kucheraSlrForProfile(airF, t925, t850, t700);
+    const prelimSnowIn = snowRaw > 0 ? snowRaw : (twF <= 33.5 && airF <= 35.0 ? qpf * slotSlr : 0);
+
+    let baseStickEff;
+    if (twF <= 31.0) baseStickEff = 1.0;
+    else if (twF <= 32.0) baseStickEff = 0.85;
+    else if (twF <= 33.0) baseStickEff = prelimSnowIn >= 1.0 ? 0.72 : 0.45;
+    else if (twF <= 34.0) baseStickEff = prelimSnowIn >= 1.0 ? 0.42 : 0.14;
+    else baseStickEff = (prelimSnowIn >= 1.2 && airF < 35.5) ? 0.18 : 0.03;
+
+    const prelimRainIn = rainRaw > 0 ? rainRaw : (airF > 34.0 ? qpf * 0.5 : 0);
+    const rainFactorRoad = prelimRainIn >= 0.005 ? Math.max(0.0, 1.0 - prelimRainIn / 0.020) : 1.0;
+    const rainFactorGrass = prelimRainIn >= 0.005 ? Math.max(0.10, 1.0 - prelimRainIn / 0.045) : 1.0;
+    const rateCoolFactor = (prelimSnowIn >= 1.0 && twF <= 33.2 && prelimRainIn < 0.015) ? 0.55 : 1.0;
+
+    const tRoad = 0.50 * effSoil0 + 0.30 * effSoil6 + 0.20 * airF + (isDay ? swRad / 85.0 : 0.0);
+    const tGrass = 0.42 * effSoil0 + 0.13 * effSoil6 + 0.45 * twF + (isDay ? swRad / 220.0 : 0.0);
+    const roadMelt = Math.max(0.0, (tRoad - 32.0) * 0.13) * rateCoolFactor
+      + (isDay ? swRad / 650.0 : 0.0)
+      + (prelimRainIn > 0.002 ? prelimRainIn * (Math.max(0.0, airF - 32.0) * 0.5 + 4.0) : 0.0);
+    const grassMelt = Math.max(0.0, (tGrass - 32.0) * 0.085) * rateCoolFactor
+      + (isDay ? swRad / 1350.0 : 0.0)
+      + (prelimRainIn > 0.002 ? prelimRainIn * (Math.max(0.0, airF - 32.0) * 0.35 + 2.5) : 0.0);
+
+    const warmRoadPenalty = (effSoil0 > 34.0 && twF > 32.2) ? 0.5 : 1.0;
+    const prelimAddedGrass = prelimSnowIn * baseStickEff * rainFactorGrass;
+    const prelimAddedRoad = prelimSnowIn * baseStickEff * rainFactorRoad * warmRoadPenalty;
+    const netSticking = (prelimAddedGrass > grassMelt) || (prelimAddedRoad > roadMelt) || airF <= 31.5;
+
+    const nwsSlot = ch.nwsGridSlot || null;
+    const pType = classifyHourlyPType({
+      airTempF: airF,
+      wetBulbF: twF,
+      temp925F: t925,
+      temp850F: t850,
+      temp700F: t700,
+      freezingLevelFt: ch.freezingLevelFt,
+      soil0cmF: effSoil0,
+      precipIn: qpf,
+      snowIn: snowRaw,
+      wmoCode: Math.trunc(toFiniteNumber(ch.wmoCode) ?? 0),
+      priorLiquid8hIn: effPriorLiquid,
+      groundFreezeThresholdF: freezeThreshF,
+      nwsSlotHasPrecip: Boolean(nwsSlot?.hasPrecipWx),
+      nwsSlotHasSnow: Boolean(nwsSlot?.hasSnowWx),
+      nwsSlotHasFreezingRain: Boolean(nwsSlot?.hasFreezingRainWx),
+      nwsSlotHasSleet: Boolean(nwsSlot?.hasSleetWx),
+      nwsSlotHasMixed: Boolean(nwsSlot?.hasMixedWx),
+      netSticking,
+      bourgouin
+    });
+
+    const iceIn = computeHourlyIceAccretion(pType, airF, qpf);
+    let slotSnowIn = 0;
+    if (pType === 'ACCUMULATING_SNOW') slotSnowIn = snowRaw > 0 ? snowRaw : qpf * slotSlr;
+    else if (pType === 'WET_SNOW_MELTING' || pType === 'WINTRY_MIX') slotSnowIn = snowRaw;
+
+    const effRainIn = rainRaw > 0 ? rainRaw : ((pType === 'COLD_RAIN' || pType === 'RAIN') ? qpf : 0);
+    rainIn += effRainIn;
+    aloftSnowIn += slotSnowIn;
+    glazeIceIn += iceIn;
+
+    if (pType === 'REFREEZE' || (airF <= freezeThreshF && (rainIn >= 0.01 || antecedentLiquidIn >= 0.02))) {
+      hasBlackIceRefreeze = true;
+    }
+
+    if ((slotSnowIn > 0 || pType.includes('SNOW') || pType === 'WINTRY_MIX' || iceIn > 0) && swRad > maxSolarDuringPrecipWm2) {
+      maxSolarDuringPrecipWm2 = swRad;
+    }
+    if ((pType === 'FREEZING_RAIN' || pType === 'SLEET') && bourgouin.warmNosePaJkg > peakWarmNosePa) {
+      peakWarmNosePa = bourgouin.warmNosePaJkg;
+    }
+
+    const settle = airF > 30.0 ? 0.97 : 0.995;
+    const addedGrass = slotSnowIn * baseStickEff * (effRainIn >= 0.005 ? Math.max(0.10, 1.0 - effRainIn / 0.045) : 1.0);
+    const addedRoad = slotSnowIn * baseStickEff * (effRainIn >= 0.005 ? Math.max(0.0, 1.0 - effRainIn / 0.020) : 1.0) * warmRoadPenalty;
+    grassPackIn = Math.max(0.0, grassPackIn * settle + addedGrass - grassMelt);
+    roadPackIn = Math.max(0.0, roadPackIn * settle + addedRoad - roadMelt);
+    if (grassPackIn > peakGrassIn) peakGrassIn = grassPackIn;
+    if (roadPackIn > peakRoadIn) peakRoadIn = roadPackIn;
+
+    const hrLabel = ch.hourLabel || formatLocalHour(ch.epochMs, tz);
+    const isWintry = pType === 'FREEZING_RAIN' || pType === 'SLEET' || pType === 'ACCUMULATING_SNOW'
+      || pType === 'WET_SNOW_MELTING' || pType === 'WINTRY_MIX' || iceIn >= 0.005 || slotSnowIn >= 0.01;
+    if (isWintry) {
+      hasAnyWintryHour = true;
+      if (minAirWintryF == null || airF < minAirWintryF) minAirWintryF = airF;
+      if (!firstWintryLabel) firstWintryLabel = hrLabel;
+      lastWintryLabel = hrLabel;
+      if (addedRoad > roadMelt || addedGrass > grassMelt || iceIn >= 0.005) {
+        if (!firstStickLabel) firstStickLabel = hrLabel;
+        lastStickLabel = hrLabel;
+      }
+    }
+
+    const isLiq = pType === 'RAIN' || pType === 'COLD_RAIN' || pType === 'FREEZING_RAIN' || pType === 'WINTRY_MIX' || pType === 'WET_SNOW_MELTING';
+    liquidRing[ringIdx % 8] = isLiq ? qpf : 0;
+    windRing[ringIdx % 4] = wMph;
+    dryStreak = (qpf < 0.004 && slotSnowIn < 0.01) ? dryStreak + 1 : 0;
+    ringIdx++;
+
+    const stormS = computeHourlyKinematics(ch);
+    stormSamples.push(stormS);
+
+    timeline.push({
+      epochMs: ch.epochMs,
+      hourLabel: hrLabel,
+      tempF: Math.round(airF),
+      wetBulbF: Math.round(twF),
+      popPct: pop,
+      qpfIn: Number(qpf.toFixed(2)),
+      snowAloftIn: Number(slotSnowIn.toFixed(2)),
+      windMph: Math.round(wMph),
+      gustMph: Math.round(gMph),
+      pType,
+      pTypeLabel: periodSlotPTypeLabel(pType),
+      pTypeColor: periodSlotPTypeColor(pType),
+      soil0cmF: Math.round(effSoil0),
+      cape: stormS.cape,
+      shear06Kt: stormS.deepShearKt,
+      thunderProbPct: stormS.thunderProbPct
+    });
+  }
+
+  // Fallback temperature estimates when ConsensusHour lacks extended day-7 hours
+  if (tempMinF == null || tempMaxF == null) {
+    const pTemp = toFiniteNumber(safePeriod.temperature);
+    tempMinF = pTemp ?? 50;
+    tempMaxF = pTemp ?? 50;
+  }
+
+  const roadSnowOut = Number(peakRoadIn.toFixed(1));
+  const grassSnowOut = Number(peakGrassIn.toFixed(1));
+  const aloftSnowOut = Number(aloftSnowIn.toFixed(1));
+  const glazeIceOut = Number(glazeIceIn.toFixed(2));
+  const rainOut = Number(rainIn.toFixed(2));
+  const soil0Lo = minSoil0cmF != null ? Math.round(minSoil0cmF) : null;
+  const soil0Hi = maxSoil0cmF != null ? Math.round(maxSoil0cmF) : null;
+  const soil6Lo = minSoil6cmF != null ? Math.round(minSoil6cmF) : null;
+  const twLo = minWetBulbF != null ? Math.round(minWetBulbF) : null;
+
+  const hasWinterSignal = textWintry || hasAnyWintryHour || hasBlackIceRefreeze
+    || matchedHours.some((h) => ((h.tempF ?? 50) <= 36 && (h.qpfIn ?? 0) >= 0.01));
+
+  let groundVerdict = 'NONE';
+  let groundVerdictLabel = 'No Wintry Accumulation Expected';
+  let groundVerdictColor = '#10b981';
+  if (hasWinterSignal) {
+    if (glazeIceOut >= 0.01) {
+      groundVerdict = 'ICE_GLAZE_DANGER';
+      groundVerdictLabel = `Freezing Rain / Glaze Risk (${glazeIceOut.toFixed(2)}")`;
+      groundVerdictColor = '#ec4899';
+    } else if (roadSnowOut >= 0.5) {
+      groundVerdict = 'COLD_GROUND_STICKS';
+      groundVerdictLabel = `Cold Ground — Snow Sticks on Roads (~${roadSnowOut.toFixed(1)}")`;
+      groundVerdictColor = '#38bdf8';
+    } else if (roadSnowOut >= 0.1) {
+      groundVerdict = 'MARGINAL_SLUSHY';
+      groundVerdictLabel = `Marginal Temps — Slushy Roads (~${roadSnowOut.toFixed(1)}" Rd / ${grassSnowOut.toFixed(1)}" Gr)`;
+      groundVerdictColor = '#f59e0b';
+    } else if (grassSnowOut >= 0.1) {
+      groundVerdict = 'GRASS_SLUSH_ONLY';
+      groundVerdictLabel = `Pavement Warm — Grass/Elevated Slush Only (~${grassSnowOut.toFixed(1)}")`;
+      groundVerdictColor = '#818cf8';
+    } else if (hasBlackIceRefreeze && aloftSnowOut < 0.05 && !hasAnyWintryHour) {
+      groundVerdict = 'BLACK_ICE_REFREEZE';
+      groundVerdictLabel = 'Overnight Black Ice Refreeze Risk on Bridges';
+      groundVerdictColor = '#22d3ee';
+    } else if (hasBlackIceRefreeze) {
+      groundVerdict = 'BLACK_ICE_REFREEZE';
+      groundVerdictLabel = 'Melts During Precip, Then Refreeze Risk on Bridges';
+      groundVerdictColor = '#22d3ee';
+    } else {
+      groundVerdict = 'WARM_GROUND_MELTS';
+      groundVerdictLabel = 'Ground Too Warm — Snow Melts on Contact (0.0")';
+      groundVerdictColor = '#38bdf8';
+    }
+  }
+
+  let winterExplanation = 'Air and ground temperatures remain safely above freezing with no wintry precipitation expected.';
+  if (hasWinterSignal) {
+    if (!matchedHours.length) {
+      winterExplanation = `NWS mentions wintry conditions ("${shortTxt || 'winter precip'}"), but hourly model guidance is outside the current 7-day grid. Monitor NWS updates closer to the event.`;
+    } else if (groundVerdict === 'ICE_GLAZE_DANGER') {
+      const iceTier = classifyIceRisk(glazeIceOut);
+      winterExplanation = `Sub-freezing surface air (min ${Math.round(tempMinF)}°F, wet-bulb ${twLo ?? '--'}°F) beneath an elevated warm nose (${Math.round(peakWarmNosePa)} J/kg PA) produces freezing rain with ~${glazeIceOut.toFixed(2)}" glaze (${iceTier.label}). ${iceTier.detail}.`;
+    } else if (groundVerdict === 'COLD_GROUND_STICKS') {
+      winterExplanation = `Topsoil (0cm ${soil0Lo ?? '--'}°F, 6cm ${soil6Lo ?? '--'}°F) and wet-bulb (${twLo ?? '--'}°F) are cold enough for snow to stick efficiently (~${roadSnowOut.toFixed(1)}" on roads/bridges and ~${grassSnowOut.toFixed(1)}" on grass${aloftSnowOut > 0 ? ` from ${aloftSnowOut.toFixed(1)}" aloft` : ''}). Bridges and overpasses ice over first.`;
+    } else if (groundVerdict === 'MARGINAL_SLUSHY') {
+      winterExplanation = `Borderline thermal column (wet-bulb min ${twLo ?? '--'}°F, 0cm soil ${soil0Lo ?? '--'}°F) creates slushy road spots (~${roadSnowOut.toFixed(1)}") and up to ${grassSnowOut.toFixed(1)}" on grassy/elevated surfaces${rainOut >= 0.02 ? ` as ${rainOut.toFixed(2)}" rain mixes in` : ''}. Bridges turn slick before treated pavement.`;
+    } else if (groundVerdict === 'GRASS_SLUSH_ONLY') {
+      winterExplanation = `Paved roads stay too warm for accumulation (0cm soil ${soil0Lo ?? '--'}°F, 6cm ${soil6Lo ?? '--'}°F) -> 0.0" sticking on roads, though heavier bursts can briefly slush ~${grassSnowOut.toFixed(1)}" on grass, decks, and car tops.`;
+    } else if (groundVerdict === 'BLACK_ICE_REFREEZE') {
+      winterExplanation = `${aloftSnowOut >= 0.02 || rainOut >= 0.01 ? `Any snow/rain melts initially on warm ${soil0Lo ?? '--'}°F pavement (${rainOut.toFixed(2)}" liquid), but temperatures drop to ${Math.round(tempMinF)}°F` : `Wet surfaces from earlier precipitation cool to ${Math.round(tempMinF)}°F`} — watch for patchy black ice on bridges and overpasses.`;
+    } else {
+      const reasons = [];
+      if (soil0Lo != null && soil0Lo > 34) reasons.push(`topsoil stays warm (${soil0Lo}${soil0Hi != null && soil0Hi !== soil0Lo ? `–${soil0Hi}` : ''}°F 0cm, ${soil6Lo ?? '--'}°F 6cm)`);
+      if (twLo != null && twLo > 32.5) reasons.push(`wet-bulb stays above freezing (min ${twLo}°F)`);
+      if (rainOut >= 0.01) reasons.push(`rain mixes in (${rainOut.toFixed(2)}") and washes flakes out`);
+      if (maxSolarDuringPrecipWm2 >= 180) reasons.push(`daytime solar heating (${Math.round(maxSolarDuringPrecipWm2)} W/m²) melts pavement`);
+      const reasonTxt = reasons.length ? reasons.join(', ') : `marginal surface temperatures (${Math.round(tempMinF)}–${Math.round(tempMaxF)}°F)`;
+      winterExplanation = `Will NOT stick (0.0" road/grass): ${reasonTxt}. Expect wet pavement${aloftSnowOut >= 0.05 ? ` with ~${aloftSnowOut.toFixed(1)}" snow melting on contact` : ' or brief wet snowflakes mixing with rain'}.`;
+    }
+  }
+
+  const wssiDayLabel = dayOffset === 0 ? 'WSSI Day 1' : dayOffset === 1 ? 'WSSI Day 2' : dayOffset === 2 ? 'WSSI Day 3' : 'Days 4–7 (No WSSI)';
+  const wssiImpact = dayOffset === 0 ? (wssi?.day1 || 'NONE') : dayOffset === 1 ? (wssi?.day2 || 'NONE') : dayOffset === 2 ? (wssi?.day3 || 'NONE') : 'EXTENDED';
+
+  // Convective / Thunderstorm Analysis
+  const peakCape = stormSamples.length ? Math.round(Math.max(...stormSamples.map((s) => s.cape))) : 0;
+  const minCin = stormSamples.length ? Math.round(Math.min(...stormSamples.map((s) => s.cin))) : 0;
+  const minLiftedIndex = stormSamples.length ? Number(Math.min(...stormSamples.map((s) => s.liftedIndex)).toFixed(1)) : 0;
+  const peakThunderProbPct = stormSamples.length ? Math.round(Math.max(...stormSamples.map((s) => s.thunderProbPct))) : 0;
+
+  const convHours = stormSamples.filter((s) => s.cape >= 100 || s.thunderProbPct >= 15);
+  const convSource = convHours.length ? convHours : stormSamples;
+  const peakShear06Kt = convSource.length ? Math.round(Math.max(...convSource.map((s) => s.deepShearKt))) : 0;
+  const peakShear03Kt = convSource.length ? Math.round(Math.max(...convSource.map((s) => s.shear0to3KmKt))) : 0;
+  const peakLowShearKt = convSource.length ? Math.round(Math.max(...convSource.map((s) => s.lowShearKt))) : 0;
+  const peakSrh01 = convSource.length ? Math.round(Math.max(...convSource.map((s) => s.srh0to1))) : 0;
+  const peakSrh03 = convSource.length ? Math.round(Math.max(...convSource.map((s) => s.srh0to3))) : 0;
+  const peakStp = convSource.length ? Number(Math.max(...convSource.map((s) => s.stp)).toFixed(1)) : 0;
+  const peakScp = convSource.length ? Number(Math.max(...convSource.map((s) => s.scp)).toFixed(1)) : 0;
+  const peakShip = convSource.length ? Number(Math.max(...convSource.map((s) => s.ship)).toFixed(1)) : 0;
+  const peakDcape = convSource.length ? Math.round(Math.max(...convSource.map((s) => s.dcape))) : 0;
+  const peakEhi01 = convSource.length ? Number(Math.max(...convSource.map((s) => s.ehi0to1)).toFixed(1)) : 0;
+
+  let peakStormSlot = convSource[0] || null;
+  for (const s of convSource) {
+    const curScore = s.stp * 4 + s.scp * 0.7 + s.ship * 1.5 + s.cape / 1200 + s.thunderProbPct / 50;
+    const bestScore = peakStormSlot
+      ? (peakStormSlot.stp * 4 + peakStormSlot.scp * 0.7 + peakStormSlot.ship * 1.5 + peakStormSlot.cape / 1200 + peakStormSlot.thunderProbPct / 50)
+      : -1;
+    if (curScore > bestScore) peakStormSlot = s;
+  }
+  const peakWindowLabel = peakStormSlot && (peakCape >= 150 || peakThunderProbPct >= 15)
+    ? formatLocalTime(peakStormSlot.epochMs, tz)
+    : 'No defined storm peak';
+
+  // Map Day 1-3 SPC Outlooks by calendar day offset
+  const md = multiDaySpc || {};
+  let spcDayLabel = 'Day 4–7 Extended Kinematics';
+  let spcCategory = 'NONE';
+  let spcTorStr = 'NONE';
+  let spcHailStr = 'NONE';
+  let spcWindStr = 'NONE';
+  let spcDay3Str = 'NONE';
+  if (dayOffset === 0) {
+    spcDayLabel = 'SPC Day 1';
+    spcCategory = String(md.day1Category || 'NONE').toUpperCase();
+    spcTorStr = md.day1TornadoProb || 'NONE';
+    spcHailStr = md.day1HailProb || 'NONE';
+    spcWindStr = md.day1WindProb || 'NONE';
+  } else if (dayOffset === 1) {
+    spcDayLabel = 'SPC Day 2';
+    spcCategory = String(md.day2Category || 'NONE').toUpperCase();
+    spcTorStr = md.day2TornadoProb || 'NONE';
+    spcHailStr = md.day2HailProb || 'NONE';
+    spcWindStr = md.day2WindProb || 'NONE';
+  } else if (dayOffset === 2) {
+    spcDayLabel = 'SPC Day 3';
+    spcCategory = String(md.day3Category || 'NONE').toUpperCase();
+    spcDay3Str = md.day3Prob || 'NONE';
+  }
+
+  const spcRank = spcCategoryRank(spcCategory);
+  const spcTor = parseSpcProbPct(spcTorStr);
+  const spcHail = parseSpcProbPct(spcHailStr);
+  const spcWind = parseSpcProbPct(spcWindStr);
+  const spcD3 = parseSpcProbPct(spcDay3Str);
+
+  const hasStormSignal = textStorm || peakThunderProbPct >= 15 || peakCape >= 250 || (dayOffset <= 2 && spcRank >= 1);
+
+  const effDew = convSource.length ? Math.round(Math.max(...convSource.map((s) => s.dewF))) : (dewMaxF != null ? Math.round(dewMaxF) : 50);
+  const hasConvInstability = hasStormSignal && (peakCape >= 100 || peakThunderProbPct >= 15 || spcRank >= 2 || textStorm);
+  const modeRes = classifyConvectiveMode({
+    hasConvectiveInstability: hasConvInstability,
+    peakCape12h: peakCape,
+    peakStp12h: peakStp,
+    peakScp12h: peakScp,
+    peakShip12h: peakShip,
+    peakBulkShearKt: peakShear06Kt,
+    peakShear0to3KmKt: peakShear03Kt,
+    peakLowLevelShearKt: peakLowShearKt,
+    peakSrh0to1_12h: peakSrh01,
+    peakDcape12h: peakDcape,
+    effDewF: effDew,
+    spcTorPct: spcTor.pct
+  });
+
+  // Period 3-hazard breakdown
+  let torRank = 0;
+  let torDetail = 'Stable / low helicity';
+  if (hasStormSignal) {
+    if (peakStp >= 3.5 || peakEhi01 >= 3.0 || (spcTor.pct >= 15 && spcTor.cigRank >= 1) || spcTor.cigRank >= 2) {
+      torRank = 4;
+      torDetail = `Strong Tor risk · STP ${peakStp} · SRH ${peakSrh01}`;
+    } else if ((peakCape > 500 && peakStp >= 1.2) || spcTor.pct >= 10 || spcTor.cigRank >= 1 || (peakCape >= 800 && peakShear06Kt >= 40 && peakSrh01 >= 180)) {
+      torRank = 3;
+      torDetail = `Elevated Tornado risk · STP ${peakStp} · SRH ${peakSrh01}`;
+    } else if (peakStp >= 0.5 || spcTor.pct >= 5 || (peakCape >= 200 && peakSrh01 >= 150 && peakShear06Kt >= 35)) {
+      torRank = 2;
+      torDetail = `Conditional spin-up · STP ${peakStp} · SRH ${peakSrh01}`;
+    } else if (spcTor.pct >= 2 || (peakCape >= 250 && peakSrh01 >= 100)) {
+      torRank = 1;
+      torDetail = spcTor.pct >= 2 ? `SPC ${spcTorStr} Tornado` : `Brief rotation possible (${peakSrh01} SRH)`;
+    }
+  }
+
+  let hailRank = 0;
+  let hailDetail = 'Low / sub-severe hail risk';
+  if (hasStormSignal) {
+    if (peakShip >= 2.0 || (spcHail.pct >= 30 && spcHail.cigRank >= 1) || spcHail.cigRank >= 2) {
+      hailRank = 4;
+      hailDetail = `Giant Hail 2.5"+ risk (SHIP ${peakShip})`;
+    } else if (peakShip >= 1.0 || spcHail.pct >= 15 || spcHail.cigRank >= 1) {
+      hailRank = 3;
+      hailDetail = `Sig Hail 2"+ risk (SHIP ${peakShip})`;
+    } else if (peakShip >= 0.5 || spcHail.pct >= 5 || (peakCape >= 1200 && peakShear06Kt >= 30)) {
+      hailRank = 2;
+      hailDetail = `Severe Hail ~1"+ (SHIP ${peakShip} · CAPE ${peakCape})`;
+    } else if (peakCape >= 700 && peakShear06Kt >= 22) {
+      hailRank = 1;
+      hailDetail = `Pea/dime small hail possible`;
+    }
+  }
+
+  let windRank = 0;
+  let windDetail = 'No damaging storm wind risk';
+  if (hasStormSignal) {
+    if ((spcWind.pct >= 30 && spcWind.cigRank >= 1) || spcWind.cigRank >= 2 || (peakCape >= 250 && peakShear03Kt >= 45 && peakDcape >= 1000)) {
+      windRank = 4;
+      windDetail = `Destructive 75+ mph / Derecho (0–3km ${peakShear03Kt} kt)`;
+    } else if (spcWind.pct >= 15 || spcWind.cigRank >= 1 || (peakCape >= 250 && peakShear03Kt >= 35 && (peakDcape >= 800 || peakCape >= 1000)) || (peakGustMph >= 58 && peakCape >= 200)) {
+      windRank = 3;
+      windDetail = `Damaging 60+ mph gusts (DCAPE ~${peakDcape})`;
+    } else if (spcWind.pct >= 5 || (peakCape >= 250 && (peakShear03Kt >= 28 || peakDcape >= 650)) || peakGustMph >= 45) {
+      windRank = 2;
+      windDetail = `Localized 50–60 mph gusts`;
+    } else if (peakGustMph >= 38 || (peakCape >= 750 && peakShear06Kt >= 22) || (peakCape >= 500 && peakDcape >= 650 && peakShear06Kt >= 20)) {
+      windRank = 1;
+      windDetail = `Gusty 35–45 mph outflows`;
+    }
+  }
+
+  const maxHazRank = Math.max(torRank, hailRank, windRank);
+  let severityTier = 'NONE';
+  let severityLabel = 'No Thunderstorm Risk';
+  let severityColor = '#10b981';
+  if (hasStormSignal) {
+    if (spcRank >= 4 || maxHazRank >= 4 || (peakStp >= 2.0 && peakCape >= 1000) || (dayOffset >= 3 && peakCape >= 1500 && peakShear06Kt >= 45 && peakSrh01 >= 180)) {
+      severityTier = 'SIGNIFICANT_SEVERE';
+      severityLabel = 'Significant Severe / Supercell Risk';
+      severityColor = '#ef4444';
+    } else if (spcRank === 3 || maxHazRank >= 3 || (peakCape >= 1000 && peakShear06Kt >= 35 && (peakSrh01 >= 120 || peakShip >= 0.8 || peakShear03Kt >= 32))) {
+      severityTier = 'SCATTERED_SEVERE';
+      severityLabel = 'Scattered Severe Thunderstorms Likely';
+      severityColor = '#f97316';
+    } else if (spcRank === 2 || maxHazRank >= 2 || (peakCape >= 500 && peakShear06Kt >= 30) || spcD3.pct >= 5 || textSevere) {
+      severityTier = 'ISOLATED_SEVERE';
+      severityLabel = 'Isolated Severe Storms Possible';
+      severityColor = '#facc15';
+    } else if (maxHazRank === 1 || (peakCape >= 500 && (peakGustMph >= 40 || (peakShear06Kt >= 25 && peakDcape >= 650)))) {
+      severityTier = 'STRONG_SUBSEVERE';
+      severityLabel = 'Strong Sub-Severe Gusty Storms';
+      severityColor = '#38bdf8';
+    } else {
+      severityTier = 'GENERAL_TSTM';
+      severityLabel = 'General Non-Severe Thunderstorms';
+      severityColor = '#22c55e';
+    }
+  }
+
+  let stormExplanation = 'Atmosphere stays stable through this period with negligible thunderstorm or severe weather potential.';
+  if (hasStormSignal) {
+    const spcPrefix = (dayOffset <= 2 && spcRank >= 1) ? `${spcDayLabel} ${spcCategory}: ` : (dayOffset >= 3 ? 'Extended Day 4–7 model signal: ' : '');
+    const topHazards = [];
+    if (windRank >= 2) topHazards.push(`damaging wind (${windDetail})`);
+    if (hailRank >= 2) topHazards.push(`hail (${hailDetail})`);
+    if (torRank >= 2) topHazards.push(`tornado (${torDetail})`);
+    const hazCopy = topHazards.length ? `Primary threats: ${topHazards.join('; ')}.` : 'Severe hail and tornado ingredients remain low; main impacts are lightning, heavy downpours, and brief gusty outflows.';
+    stormExplanation = `${spcPrefix}${severityLabel}. Projected mode: ${modeRes.label} (peak CAPE ${peakCape} J/kg, 0–6km shear ${peakShear06Kt} kt${peakStp >= 0.5 ? `, STP ${peakStp}` : ''}) centered around ${peakWindowLabel}. ${hazCopy}`;
+  }
+
+  // Compact Row Micro-Badge (Winter vs Convective, highest severity wins)
+  let rowBadge = null;
+  if (hasStormSignal && (severityTier === 'SIGNIFICANT_SEVERE' || severityTier === 'SCATTERED_SEVERE' || severityTier === 'ISOLATED_SEVERE' || spcRank >= 2)) {
+    const spcBadgeTxt = (dayOffset <= 2 && spcRank >= 2) ? `SPC ${spcCategory}` : (severityTier === 'SIGNIFICANT_SEVERE' ? 'SIG SVR' : severityTier === 'SCATTERED_SEVERE' ? 'SVR' : 'ISOL SVR');
+    const tone = (severityTier === 'SIGNIFICANT_SEVERE' || spcRank >= 4) ? 'red' : (severityTier === 'SCATTERED_SEVERE' || spcRank === 3) ? 'amber' : 'yellow';
+    rowBadge = { text: spcBadgeTxt, tone, kind: 'storm' };
+  } else if (hasWinterSignal) {
+    if (groundVerdict === 'ICE_GLAZE_DANGER') rowBadge = { text: `ICE ${glazeIceOut.toFixed(2)}"`, tone: 'magenta', kind: 'winter' };
+    else if (groundVerdict === 'COLD_GROUND_STICKS') rowBadge = { text: `STICKS ${roadSnowOut.toFixed(1)}"`, tone: 'cyan', kind: 'winter' };
+    else if (groundVerdict === 'MARGINAL_SLUSHY') rowBadge = { text: `SLUSH ${roadSnowOut.toFixed(1)}"`, tone: 'amber', kind: 'winter' };
+    else if (groundVerdict === 'GRASS_SLUSH_ONLY') rowBadge = { text: `GRASS ${grassSnowOut.toFixed(1)}"`, tone: 'indigo', kind: 'winter' };
+    else if (groundVerdict === 'BLACK_ICE_REFREEZE') rowBadge = { text: 'REFREEZE', tone: 'cyan', kind: 'winter' };
+    else rowBadge = { text: 'MELTS 0"', tone: 'blue', kind: 'winter' };
+  } else if (hasStormSignal) {
+    rowBadge = {
+      text: severityTier === 'STRONG_SUBSEVERE' ? 'STRONG' : 'TSTM',
+      tone: severityTier === 'STRONG_SUBSEVERE' ? 'cyan' : 'green',
+      kind: 'storm'
+    };
+  }
+
+  const changeoverSummary = !hasWinterSignal
+    ? 'Above freezing'
+    : (rainOut >= 0.01 && aloftSnowOut >= 0.02)
+      ? `Rain (${rainOut.toFixed(2)}") mixing with snow (${aloftSnowOut.toFixed(1)}" aloft)`
+      : (glazeIceOut >= 0.01)
+        ? `Freezing rain / warm-nose glaze (~${glazeIceOut.toFixed(2)}")`
+        : (firstStickLabel && lastStickLabel)
+          ? `Sticking window ${firstStickLabel} – ${lastStickLabel}`
+          : (firstWintryLabel && lastWintryLabel)
+            ? `Wintry window ${firstWintryLabel} – ${lastWintryLabel}`
+            : shortTxt || 'Monitor surface temps';
+
+  const result = {
+    periodIndex,
+    name: String(safePeriod.name || `Period ${periodIndex + 1}`),
+    shortForecast: shortTxt,
+    detailedForecast: detailTxt,
+    temperature: safePeriod.temperature ?? Math.round(tempMaxF),
+    temperatureUnit: safePeriod.temperatureUnit || 'F',
+    isDaytime: safePeriod.isDaytime !== false,
+    windSpeed: safePeriod.windSpeed || `${Math.round(peakWindMph)} mph`,
+    windDirection: safePeriod.windDirection || '',
+    startMs,
+    endMs,
+    dayOffset,
+    timeZone: tz,
+    tzShort,
+    hasHourlyCoverage: matchedHours.length > 0,
+    rowBadge,
+    periodSummary: {
+      tempMinF: Math.round(tempMinF),
+      tempMaxF: Math.round(tempMaxF),
+      dewMinF: dewMinF != null ? Math.round(dewMinF) : null,
+      dewMaxF: dewMaxF != null ? Math.round(dewMaxF) : null,
+      feelsMinF: feelsMinF != null ? Math.round(feelsMinF) : null,
+      feelsMaxF: feelsMaxF != null ? Math.round(feelsMaxF) : null,
+      peakPopPct: Math.round(peakPopPct),
+      totalQpfIn: Number(totalQpfIn.toFixed(2)),
+      peakWindMph: Math.round(peakWindMph),
+      peakGustMph: Math.round(peakGustMph),
+      minVisibilityMi: Number(minVisibilityMi.toFixed(1)),
+      hoursCovered: matchedHours.length
+    },
+    winter: {
+      hasWinterSignal,
+      groundVerdict,
+      groundVerdictLabel,
+      groundVerdictColor,
+      willStickToRoads: roadSnowOut >= 0.1 || glazeIceOut >= 0.01,
+      willStickToGrass: grassSnowOut >= 0.1,
+      roadSnowIn: roadSnowOut,
+      grassSnowIn: grassSnowOut,
+      aloftSnowIn: aloftSnowOut,
+      glazeIceIn: glazeIceOut,
+      rainIn: rainOut,
+      minSoil0cmF: soil0Lo,
+      maxSoil0cmF: soil0Hi,
+      minSoil6cmF: soil6Lo,
+      minAirF: Math.round(tempMinF),
+      maxAirF: Math.round(tempMaxF),
+      minWetBulbF: twLo,
+      min850F: min850F != null ? Math.round(min850F) : null,
+      max850F: max850F != null ? Math.round(max850F) : null,
+      minFreezingLevelFt,
+      peakWarmNosePa: Math.round(peakWarmNosePa),
+      maxSolarDuringPrecipWm2: Math.round(maxSolarDuringPrecipWm2),
+      hoursBelowFreezing,
+      hasBlackIceRefreeze,
+      changeoverSummary,
+      stickingWindowLabel: firstStickLabel && lastStickLabel
+        ? (firstStickLabel === lastStickLabel ? firstStickLabel : `${firstStickLabel} – ${lastStickLabel}`)
+        : 'No road/grass accumulation window',
+      wssiDayLabel,
+      wssiImpact,
+      explanation: winterExplanation
+    },
+    convective: {
+      hasStormSignal,
+      severityTier,
+      severityLabel,
+      severityColor,
+      stormMode: modeRes.mode,
+      stormModeLabel: modeRes.label,
+      spcDayLabel,
+      spcCategory,
+      spcTorProb: spcTorStr,
+      spcHailProb: spcHailStr,
+      spcWindProb: spcWindStr,
+      spcDay3Prob: spcDay3Str,
+      hazards: {
+        tornado: hazardTierMeta(torRank, torDetail),
+        hail: hazardTierMeta(hailRank, hailDetail),
+        wind: hazardTierMeta(windRank, windDetail)
+      },
+      peakCape,
+      minCin,
+      minLiftedIndex,
+      peakShear06Kt,
+      peakShear03Kt,
+      peakLowShearKt,
+      peakSrh01,
+      peakSrh03,
+      peakStp,
+      peakScp,
+      peakShip,
+      peakDcape,
+      peakEhi01,
+      peakThunderProbPct,
+      peakGustMph: Math.round(peakGustMph),
+      peakWindowLabel,
+      explanation: stormExplanation
+    },
+    timeline
+  };
+  return result;
 }

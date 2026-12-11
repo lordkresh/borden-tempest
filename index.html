@@ -332,6 +332,26 @@
     </div>
   </div>
 
+  <!-- Native Top-Layer Daily Forecast Deep-Dive Impact Dialog -->
+  <dialog id="daily-detail-dialog" class="daily-detail-dialog" closedby="any" aria-labelledby="daily-detail-title">
+    <div class="daily-detail-shell">
+      <div class="daily-detail-header">
+        <div class="daily-detail-title-wrap">
+          <div id="daily-detail-kicker" class="daily-detail-kicker">NWS PERIOD IMPACT ANALYSIS</div>
+          <h1 id="daily-detail-title" class="daily-detail-title">Daily Forecast</h1>
+          <div id="daily-detail-sub" class="header-status-sub"></div>
+        </div>
+        <button id="btn-close-daily-detail" type="button" class="icon-btn-sm" aria-label="Close Daily Forecast Details">✕</button>
+      </div>
+      <div id="daily-detail-body" class="daily-detail-body"></div>
+      <div class="daily-detail-footer">
+        <button id="btn-daily-prev" type="button" class="btn-secondary-sm">‹ Prev</button>
+        <span id="daily-detail-pager" class="daily-detail-pager"></span>
+        <button id="btn-daily-next" type="button" class="btn-secondary-sm">Next ›</button>
+      </div>
+    </div>
+  </dialog>
+
   <!-- NSSL Cb-WoFS Storm-Scale Viewer Modal (Spec §2.4: Framing Fallback + Verbatim NSSL Attribution) -->
   <div id="wofs-modal" class="modal-backdrop hidden" role="dialog" aria-modal="true" aria-label="NSSL Cb-WoFS Storm-Scale Viewer">
     <div class="modal-card wofs-modal-card">

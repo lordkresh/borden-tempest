@@ -29,6 +29,7 @@ import {
   PROACTIVE_CELL_CORRIDOR_COOLDOWN_MS,
   WOFS_ATTRIBUTION,
   WOFS_VIEWER_URL,
+  analyzeDailyForecastPeriod,
   analyzeEnvironment,
   analyzeStormCells,
   analyzeWinterSuite,
@@ -717,6 +718,29 @@ function wireEvents() {
   document.getElementById('wofs-modal')?.addEventListener('click', (e) => {
     if (e.target.id === 'wofs-modal') closeWofsModal();
   });
+
+  const dailyDialog = document.getElementById('daily-detail-dialog');
+  document.getElementById('btn-close-daily-detail')?.addEventListener('click', () => {
+    dailyDialog?.close();
+  });
+  document.getElementById('btn-daily-prev')?.addEventListener('click', () => {
+    openDailyDetailDialog(activeDailyDetailIdx - 1);
+  });
+  document.getElementById('btn-daily-next')?.addEventListener('click', () => {
+    openDailyDetailDialog(activeDailyDetailIdx + 1);
+  });
+  if (dailyDialog && !('closedBy' in HTMLDialogElement.prototype)) {
+    const isOutsideDialog = (ev) => {
+      const r = dailyDialog.getBoundingClientRect();
+      return ev.clientX < r.left || ev.clientX > r.right || ev.clientY < r.top || ev.clientY > r.bottom;
+    };
+    let pressedOutside = false;
+    dailyDialog.addEventListener('pointerdown', (ev) => { pressedOutside = isOutsideDialog(ev); });
+    dailyDialog.addEventListener('pointerup', (ev) => {
+      if (pressedOutside && isOutsideDialog(ev)) dailyDialog.close();
+      pressedOutside = false;
+    });
+  }
 
   document.getElementById('btn-radar-play')?.addEventListener('click', () => {
     const playing = radarMap.togglePlayback();
@@ -3438,30 +3462,49 @@ function renderDashboard() {
       <div class="card">
         <div class="card-header">
           <div class="card-title">${sectionIcon('daily')}NWS 7-Day Forecast (NBM + WFO)</div>
-          <span class="badge-muted">${escapeHtml(state.nwsBundle?.cwa || 'NWS')}</span>
+          <span class="badge-muted">${escapeHtml(state.nwsBundle?.cwa || 'NWS')} · Tap Day</span>
         </div>
-        ${dailyItems.map((p) => {
+        ${dailyItems.map((p, idx) => {
           const tVal = Number(p.temperature);
           const posPct = Number.isFinite(tVal) ? Math.max(8, Math.min(92, ((tVal - dailyMinT) / dailySpan) * 100)) : 50;
           const isDay = p.isDaytime !== false;
+          const dayDetail = analyzeDailyForecastPeriod({
+            period: p,
+            periodIndex: idx,
+            consensus: state.consensus,
+            multiDaySpc: state.multiDaySpc,
+            wssi: state.winter?.wssi,
+            groundFreezeThresholdF: state.settings.groundFreezeThresholdF,
+            timeZone: activeTimeZone()
+          });
+          const badgeHtml = dayDetail.rowBadge
+            ? `<span class="daily-impact-pill tone-${escapeHtml(dayDetail.rowBadge.tone)}">${escapeHtml(dayDetail.rowBadge.text)}</span>`
+            : '<span></span>';
           return `
-            <div class="daily-row">
-              <div class="daily-name">${escapeHtml(p.name)}</div>
-              <div class="daily-icon">${renderWeatherGraphicSvg(p.shortForecast, !isDay, 20)}</div>
-              <div class="daily-desc">${escapeHtml(p.shortForecast)}</div>
-              <div class="daily-bar-track">
-                <div class="daily-bar-fill" style="left:${Math.max(0, posPct - 18)}%;width:32%;"></div>
-              </div>
-              <div class="daily-temp">${p.temperature}°${p.temperatureUnit || 'F'}</div>
-            </div>
+            <button type="button" class="daily-row daily-row-btn" data-daily-idx="${idx}" aria-label="${escapeHtml(p.name)}: ${escapeHtml(p.shortForecast)}, ${p.temperature}°${p.temperatureUnit || 'F'}. Open detailed impact forecast">
+              <span class="daily-name">${escapeHtml(p.name)}</span>
+              <span class="daily-icon">${renderWeatherGraphicSvg(p.shortForecast, !isDay, 20)}</span>
+              <span class="daily-desc">${escapeHtml(p.shortForecast)}</span>
+              ${badgeHtml}
+              <span class="daily-bar-track">
+                <span class="daily-bar-fill" style="left:${Math.max(0, posPct - 18)}%;width:32%;"></span>
+              </span>
+              <span class="daily-temp">${p.temperature}°${p.temperatureUnit || 'F'}</span>
+              <span class="daily-chevron" aria-hidden="true">›</span>
+            </button>
           `;
         }).join('')}
       </div>
     ` : ''}
   `;
 
-  // Draw live 5-level Hodograph canvas & wire SPC/Flood/AFD/WoFS taps
+  // Draw live 5-level Hodograph canvas & wire SPC/Flood/AFD/WoFS/Daily-Detail taps
   drawHodographCanvas(env);
+  container.querySelectorAll('[data-daily-idx]').forEach((btn) => {
+    btn.addEventListener('click', () => {
+      openDailyDetailDialog(Number(btn.dataset.dailyIdx));
+    });
+  });
   document.getElementById('btn-open-wofs-modal')?.addEventListener('click', () => openWofsModal(env));
   document.getElementById('afd-preview-card')?.addEventListener('click', () => {
     if (!state.afd) return;
@@ -4425,6 +4468,205 @@ function openLocationModal() {
 
 function closeLocationModal() {
   document.getElementById('location-modal')?.classList.add('hidden');
+}
+
+let activeDailyDetailIdx = 0;
+
+function openDailyDetailDialog(idx) {
+  const dailyItems = (state.nwsBundle?.forecastPeriods || []).slice(0, 10);
+  if (!dailyItems.length) return;
+  const clampedIdx = Math.max(0, Math.min(dailyItems.length - 1, Number.isFinite(idx) ? idx : 0));
+  activeDailyDetailIdx = clampedIdx;
+  const period = dailyItems[clampedIdx];
+  const tz = activeTimeZone();
+  const detail = analyzeDailyForecastPeriod({
+    period,
+    periodIndex: clampedIdx,
+    consensus: state.consensus,
+    multiDaySpc: state.multiDaySpc,
+    wssi: state.winter?.wssi,
+    groundFreezeThresholdF: state.settings.groundFreezeThresholdF,
+    timeZone: tz
+  });
+
+  const dialog = document.getElementById('daily-detail-dialog');
+  const kickerEl = document.getElementById('daily-detail-kicker');
+  const titleEl = document.getElementById('daily-detail-title');
+  const subEl = document.getElementById('daily-detail-sub');
+  const bodyEl = document.getElementById('daily-detail-body');
+  const prevBtn = document.getElementById('btn-daily-prev');
+  const nextBtn = document.getElementById('btn-daily-next');
+  const pagerEl = document.getElementById('daily-detail-pager');
+  if (!dialog || !bodyEl) return;
+
+  if (kickerEl) {
+    kickerEl.textContent = detail.dayOffset <= 2
+      ? `DAY ${detail.dayOffset + 1} IMPACT ANALYSIS · ${detail.tzShort}`
+      : `DAY ${detail.dayOffset + 1} EXTENDED MULTI-MODEL ANALYSIS · ${detail.tzShort}`;
+  }
+  if (titleEl) titleEl.textContent = detail.name;
+  if (subEl) {
+    subEl.textContent = `${formatLocalTime(detail.startMs, tz)} – ${formatLocalTime(detail.endMs, tz)} (${detail.periodSummary.hoursCovered}h grid)`;
+  }
+
+  const s = detail.periodSummary;
+  const w = detail.winter;
+  const c = detail.convective;
+  const tlStep = detail.timeline.length > 10 ? 2 : 1;
+  const sampledTl = detail.timeline.filter((_, i) => i % tlStep === 0);
+
+  const winterSectionHtml = w.hasWinterSignal ? `
+    <div class="daily-detail-section">
+      <div class="daily-detail-section-title">
+        <span>❄️ Winter Sticking &amp; Surface Analysis</span>
+        <span class="badge-${w.groundVerdict === 'ICE_GLAZE_DANGER' ? 'magenta' : w.willStickToRoads ? 'amber' : 'blue'}">${escapeHtml(w.wssiDayLabel)}${w.wssiImpact && w.wssiImpact !== 'NONE' && w.wssiImpact !== 'EXTENDED' ? ` · ${escapeHtml(w.wssiImpact)}` : ''}</span>
+      </div>
+      <div class="daily-verdict-box" style="border-left-color:${escapeHtml(w.groundVerdictColor)};">
+        <div class="daily-verdict-headline" style="color:${escapeHtml(w.groundVerdictColor)};">${escapeHtml(w.groundVerdictLabel)}</div>
+        <div class="daily-verdict-copy">${escapeHtml(w.explanation)}</div>
+      </div>
+      <div class="daily-metric-grid">
+        <div class="daily-metric-well">
+          <div class="daily-metric-k">Road Sticking</div>
+          <div class="daily-metric-v">${w.roadSnowIn.toFixed(1)}"</div>
+          <div class="daily-metric-s">${w.willStickToRoads ? 'Roads accumulate' : 'Wet / melts'}</div>
+        </div>
+        <div class="daily-metric-well">
+          <div class="daily-metric-k">Grass / Elevated</div>
+          <div class="daily-metric-v">${w.grassSnowIn.toFixed(1)}"</div>
+          <div class="daily-metric-s">${w.aloftSnowIn > 0 ? `${w.aloftSnowIn.toFixed(1)}" aloft` : 'Model snow'}</div>
+        </div>
+        <div class="daily-metric-well">
+          <div class="daily-metric-k">Glaze Ice</div>
+          <div class="daily-metric-v" style="color:${w.glazeIceIn >= 0.01 ? '#ec4899' : '#10b981'};">${w.glazeIceIn.toFixed(2)}"</div>
+          <div class="daily-metric-s">${w.peakWarmNosePa > 0 ? `PA ${w.peakWarmNosePa} J/kg` : 'No warm nose'}</div>
+        </div>
+        <div class="daily-metric-well">
+          <div class="daily-metric-k">0cm / 6cm Soil</div>
+          <div class="daily-metric-v">${w.minSoil0cmF ?? '--'}° / ${w.minSoil6cmF ?? '--'}°</div>
+          <div class="daily-metric-s">Min ground temp</div>
+        </div>
+        <div class="daily-metric-well">
+          <div class="daily-metric-k">Min Wet-Bulb</div>
+          <div class="daily-metric-v">${w.minWetBulbF ?? '--'}°F</div>
+          <div class="daily-metric-s">${w.rainIn >= 0.01 ? `${w.rainIn.toFixed(2)}" rain mix` : `${w.hoursBelowFreezing}h ≤32°F`}</div>
+        </div>
+        <div class="daily-metric-well">
+          <div class="daily-metric-k">850mb / Frz Lvl</div>
+          <div class="daily-metric-v">${w.min850F ?? '--'}° / ${w.minFreezingLevelFt != null ? `${(w.minFreezingLevelFt / 1000).toFixed(1)}k` : '--'}</div>
+          <div class="daily-metric-s">${escapeHtml(w.stickingWindowLabel)}</div>
+        </div>
+      </div>
+    </div>
+  ` : '';
+
+  const stormSectionHtml = c.hasStormSignal ? `
+    <div class="daily-detail-section">
+      <div class="daily-detail-section-title">
+        <span>⛈️ Thunderstorm Severity Forecast</span>
+        <span class="badge-${c.severityTier === 'SIGNIFICANT_SEVERE' ? 'red' : c.severityTier === 'SCATTERED_SEVERE' || c.severityTier === 'ISOLATED_SEVERE' ? 'amber' : 'green'}">${escapeHtml(c.spcDayLabel)}${c.spcCategory !== 'NONE' ? ` · ${escapeHtml(c.spcCategory)}` : ''}</span>
+      </div>
+      <div class="daily-verdict-box" style="border-left-color:${escapeHtml(c.severityColor)};">
+        <div class="daily-verdict-headline" style="color:${escapeHtml(c.severityColor)};">${escapeHtml(c.severityLabel)}</div>
+        <div class="daily-verdict-copy">${escapeHtml(c.explanation)}</div>
+      </div>
+      <div class="daily-metric-grid">
+        <div class="daily-metric-well">
+          <div class="daily-metric-k">Tornado Risk</div>
+          <div class="daily-metric-v" style="color:${escapeHtml(c.hazards.tornado.color)};">${escapeHtml(c.hazards.tornado.label)}</div>
+          <div class="daily-metric-s">${escapeHtml(c.hazards.tornado.detail)}</div>
+        </div>
+        <div class="daily-metric-well">
+          <div class="daily-metric-k">Large Hail</div>
+          <div class="daily-metric-v" style="color:${escapeHtml(c.hazards.hail.color)};">${escapeHtml(c.hazards.hail.label)}</div>
+          <div class="daily-metric-s">${escapeHtml(c.hazards.hail.detail)}</div>
+        </div>
+        <div class="daily-metric-well">
+          <div class="daily-metric-k">Damaging Wind</div>
+          <div class="daily-metric-v" style="color:${escapeHtml(c.hazards.wind.color)};">${escapeHtml(c.hazards.wind.label)}</div>
+          <div class="daily-metric-s">${escapeHtml(c.hazards.wind.detail)}</div>
+        </div>
+        <div class="daily-metric-well">
+          <div class="daily-metric-k">Peak CAPE / LI</div>
+          <div class="daily-metric-v">${c.peakCape}</div>
+          <div class="daily-metric-s">LI ${c.minLiftedIndex} · CIN ${c.minCin}</div>
+        </div>
+        <div class="daily-metric-well">
+          <div class="daily-metric-k">0–6 / 0–3 Shear</div>
+          <div class="daily-metric-v">${c.peakShear06Kt} / ${c.peakShear03Kt} kt</div>
+          <div class="daily-metric-s">0–1km SRH ${c.peakSrh01}</div>
+        </div>
+        <div class="daily-metric-well">
+          <div class="daily-metric-k">STP / SHIP / DCAPE</div>
+          <div class="daily-metric-v">${c.peakStp.toFixed(1)} / ${c.peakShip.toFixed(1)}</div>
+          <div class="daily-metric-s">DCAPE ~${c.peakDcape} · ${escapeHtml(c.stormModeLabel)}</div>
+        </div>
+      </div>
+    </div>
+  ` : '';
+
+  const timelineHtml = sampledTl.length ? `
+    <div class="daily-detail-section">
+      <div class="daily-detail-section-title">
+        <span>Hourly Model Breakdown</span>
+        <span class="badge-muted">${sampledTl.length} slots</span>
+      </div>
+      <div class="daily-timeline-table">
+        ${sampledTl.map((slot) => {
+          const rightTag = w.hasWinterSignal
+            ? `${slot.pTypeLabel} · ${slot.soil0cmF ?? '--'}°`
+            : c.hasStormSignal
+              ? `CAPE ${slot.cape} · ${slot.shear06Kt}kt`
+              : `${slot.qpfIn > 0 ? `${slot.qpfIn.toFixed(2)}"` : 'Dry'} · ${slot.pTypeLabel}`;
+          const tagColor = w.hasWinterSignal
+            ? slot.pTypeColor
+            : (c.hasStormSignal && slot.cape >= 1000 ? '#f59e0b' : '#94a3b8');
+          return `
+            <div class="daily-tl-row">
+              <span class="daily-tl-time">${escapeHtml(slot.hourLabel)}</span>
+              <span class="daily-tl-temp">${slot.tempF}°</span>
+              <span class="daily-tl-pop">${slot.popPct}%</span>
+              <span class="daily-tl-wind">${slot.windMph}/${slot.gustMph}m</span>
+              <span class="daily-tl-tag" style="color:${tagColor};">${escapeHtml(rightTag)}</span>
+            </div>
+          `;
+        }).join('')}
+      </div>
+    </div>
+  ` : '';
+
+  bodyEl.innerHTML = `
+    <div class="daily-detail-hero">
+      <div>
+        <div style="font-size:13.5px;font-weight:700;color:var(--text-bright);">${escapeHtml(detail.shortForecast || 'Forecast')}</div>
+        <div class="alert-meta" style="margin-top:3px;">
+          Range ${s.tempMinF}°–${s.tempMaxF}°F · QPF ${s.totalQpfIn.toFixed(2)}" · Peak Wind ${s.peakWindMph} (Gust ${s.peakGustMph}) mph · PoP ${s.peakPopPct}%
+        </div>
+      </div>
+      <div class="daily-detail-hero-temp">${escapeHtml(String(detail.temperature))}°${escapeHtml(detail.temperatureUnit)}</div>
+    </div>
+
+    ${winterSectionHtml}
+    ${stormSectionHtml}
+
+    <div class="daily-detail-section">
+      <div class="daily-detail-section-title">
+        <span>Official NWS WFO Forecast</span>
+        <span class="badge-muted">${escapeHtml(state.nwsBundle?.cwa || 'NWS')}</span>
+      </div>
+      <p class="daily-nws-narrative">${escapeHtml(detail.detailedForecast || detail.shortForecast || 'No extended narrative available.')}</p>
+    </div>
+
+    ${timelineHtml}
+  `;
+
+  if (prevBtn) prevBtn.disabled = clampedIdx <= 0;
+  if (nextBtn) nextBtn.disabled = clampedIdx >= dailyItems.length - 1;
+  if (pagerEl) pagerEl.textContent = `Period ${clampedIdx + 1} of ${dailyItems.length}`;
+
+  if (!dialog.open && typeof dialog.showModal === 'function') {
+    dialog.showModal();
+  }
 }
 
 function renderSavedLocations() {
