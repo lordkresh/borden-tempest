@@ -1,7 +1,7 @@
 {
-  "versionCode": 20,
-  "versionName": "1.9.0",
+  "versionCode": 21,
+  "versionName": "1.9.1",
   "platform": "iOS / Web PWA",
-  "publishedAt": "2026-12-11T00:55:00Z",
-  "releaseNotes": "Tempest v1.9.0 (by J. Borden): Android v1.7.0 7-Source Forecasting & ASOS BMA Parity — 6-model Open-Meteo ensemble (HRRR + NBM + ECMWF IFS + ECMWF AIFS 0.25 AI + DWD ICON + GFS) + NWS 2.5km grid; Hour-0 ASOS-verified Bayesian model reweighting across Hours 1-18; recent 5-obs station feed recovery across 6 nearest stations (eliminating missing latest temperature dropouts); frontal-aware MOS damping; full-48h horizon spread filtering; 3-model soil & multi-model upper-air blending; WMO hazard reconciliation; and ASOS gust/vector wind surfacing."
+  "publishedAt": "2026-12-11T02:00:00Z",
+  "releaseNotes": "Tempest v1.9.1 (by J. Borden): NOAA OpenGeo CONUS QC national radar mosaic (eliminating low-zoom/light-precip clutter-filter dropouts while maintaining active visibility gating across frames) + ZDR N0X NOAA dual-pol fallback fix (zero HTTP 503 errors)."
 }

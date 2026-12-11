@@ -18,6 +18,10 @@ const CLEAN_PROTOCOL_NAME = 'tempest-clean';
 const CLEANABLE_REFLECTIVITY_PRODUCTS = new Set(['CONUS_MOSAIC', 'N0B', 'N0Q']);
 const _registeredProtocolLibs = new WeakSet();
 
+export function isIemReflectivityTileUrl(url) {
+  return String(url || '').toLowerCase().includes('mesonet.agron.iastate.edu');
+}
+
 /**
  * Empirically verified pixel-filtering helper for IEM reflectivity tiles (CONUS Mosaic, N0B, N0Q).
  * Eliminates 100% of real < 20 dBZ clear-air clutter (periwinkle/slate-blue #435e9f..#a4abb4,
@@ -1197,9 +1201,15 @@ export class RadarMapController {
           const prevLid = `tempest_radar_lyr_${prevIdx}`;
           if (this.map.getLayer(prevLid)) {
             this.map.setPaintProperty(prevLid, 'raster-opacity', 0);
+            if (typeof this.map.setLayoutProperty === 'function') {
+              this.map.setLayoutProperty(prevLid, 'visibility', 'none');
+            }
           }
           const nextLid = `tempest_radar_lyr_${clamped}`;
           if (this.map.getLayer(nextLid)) {
+            if (typeof this.map.setLayoutProperty === 'function') {
+              this.map.setLayoutProperty(nextLid, 'visibility', 'visible');
+            }
             this.map.setPaintProperty(nextLid, 'raster-opacity', this.opacity);
           }
           this._visibleFrameIdx = clamped;
@@ -1209,9 +1219,13 @@ export class RadarMapController {
       } else {
         this.frames.forEach((_, i) => {
           const lid = `tempest_radar_lyr_${i}`;
+          const active = i === this.frameIdx;
           try {
             if (this.map.getLayer(lid)) {
-              this.map.setPaintProperty(lid, 'raster-opacity', i === this.frameIdx ? this.opacity : 0);
+              if (typeof this.map.setLayoutProperty === 'function') {
+                this.map.setLayoutProperty(lid, 'visibility', active ? 'visible' : 'none');
+              }
+              this.map.setPaintProperty(lid, 'raster-opacity', active ? this.opacity : 0);
             }
           } catch (err) {
             this._reportError(err);
@@ -1803,9 +1817,10 @@ export class RadarMapController {
       const lid = `tempest_radar_lyr_${idx}`;
       const rawTileUrl = fr.tileUrl.trim();
       const effectiveTileUrl =
-        useCleanProtocol && /^https?:\/\//i.test(rawTileUrl)
+        useCleanProtocol && isIemReflectivityTileUrl(rawTileUrl) && /^https?:\/\//i.test(rawTileUrl)
           ? `${CLEAN_PROTOCOL_NAME}://${rawTileUrl}`
           : rawTileUrl;
+      const isActive = idx === this.frameIdx;
       try {
         this.map.addSource(sid, {
           type: 'raster',
@@ -1817,8 +1832,11 @@ export class RadarMapController {
           id: lid,
           type: 'raster',
           source: sid,
+          layout: {
+            visibility: isActive ? 'visible' : 'none'
+          },
           paint: {
-            'raster-opacity': idx === this.frameIdx ? this.opacity : 0,
+            'raster-opacity': isActive ? this.opacity : 0,
             'raster-fade-duration': 0,
             'raster-resampling': 'linear'
           }

@@ -2994,13 +2994,27 @@ function parseIemRadarScans(res) {
     .slice(-10);
 }
 
+function buildNoaaConusMosaicUrl(minsAgo = 0, nowMs = Date.now()) {
+  const base = 'https://opengeo.ncep.noaa.gov/geoserver/conus/conus_bref_qcd/ows'
+    + '?service=WMS&request=GetMap&version=1.3.0&layers=conus_bref_qcd'
+    + '&styles=&format=image/png&transparent=true&crs=EPSG:3857&width=256&height=256'
+    + '&bbox={bbox-epsg-3857}';
+  const mins = Number(minsAgo) || 0;
+  if (mins <= 0) return base;
+  const safeNow = Number.isFinite(nowMs) ? nowMs : Date.now();
+  const flooredMs = Math.floor(safeNow / 60000) * 60000;
+  const startIso = new Date(flooredMs - (mins + 2) * 60000).toISOString().slice(0, 17) + '00Z';
+  const endIso = new Date(flooredMs - Math.max(0, mins - 1) * 60000).toISOString().slice(0, 17) + '00Z';
+  return `${base}&time=${encodeURIComponent(`${startIso}/${endIso}`)}`;
+}
+
 function buildNoaaOpenGeoFallbackUrl(rawSite, prod) {
   const lowerSite = String(rawSite || 'KGWX').trim().toLowerCase();
   const baseQuery = 'SERVICE=WMS&VERSION=1.1.1&REQUEST=GetMap&STYLES=&FORMAT=image%2Fpng&TRANSPARENT=true&SRS=EPSG%3A3857&BBOX={bbox-epsg-3857}&WIDTH=256&HEIGHT=256';
   if (prod === 'N0G') {
     return `https://opengeo.ncep.noaa.gov/geoserver/${lowerSite}/wms?${baseQuery}&LAYERS=${lowerSite}_sr_bvel`;
   }
-  if (prod === 'N0C') {
+  if (prod === 'N0C' || prod === 'N0X') {
     return `https://opengeo.ncep.noaa.gov/geoserver/${lowerSite}/wms?${baseQuery}&LAYERS=${lowerSite}_bdhc`;
   }
   if (prod === 'EET') {
@@ -3069,10 +3083,9 @@ export async function buildRadarFrames(productCode = 'CONUS_MOSAIC', siteId = 'K
       const tsMs = nowMs - minsAgo * 60000;
       const t = new Date(tsMs);
       const timeCentral = formatCentralTime(tsMs, timeZone);
-      const suffix = minsAgo === 0 ? '' : `-m${String(minsAgo).padStart(2, '0')}m`;
       return {
         id: `conus_${minsAgo}`,
-        tileUrl: `${IEM_BASE}/cache/tile.py/1.0.0/nexrad-n0q-900913${suffix}/{z}/{x}/{y}.png`,
+        tileUrl: buildNoaaConusMosaicUrl(minsAgo, nowMs),
         timestamp: t,
         timestampMs: tsMs,
         timestampUtc: t.toISOString(),
@@ -3081,14 +3094,14 @@ export async function buildRadarFrames(productCode = 'CONUS_MOSAIC', siteId = 'K
         isStale: minsAgo * 60000 > STALE_THRESHOLD_MS,
         isFallback: false,
         label: minsAgo === 0 ? `LIVE (CONUS) · ${timeCentral}` : `-${minsAgo}m · ${timeCentral}`,
-        feedLabel: 'IEM CONUS High-Res'
+        feedLabel: 'NOAA OpenGeo CONUS QC'
       };
     });
 
     const latestFrameMs = frames[frames.length - 1]?.timestampMs ?? nowMs;
     const ageMs = Math.max(0, nowMs - latestFrameMs);
     return attachFramesMeta(frames, {
-      source: 'iem-conus',
+      source: 'noaa-opengeo-conus',
       productCode: prod,
       siteId: null,
       fetchedAtMs: nowMs,
@@ -3177,7 +3190,9 @@ export async function buildRadarFrames(productCode = 'CONUS_MOSAIC', siteId = 'K
           ageMinutes: 0,
           isStale: false,
           isFallback: true,
-          label: `${rawSite} ${prod} · WMS Fallback (${timeCentral})`,
+          label: prod === 'N0X'
+            ? `${rawSite} ZDR unavailable · CC Fallback (${timeCentral})`
+            : `${rawSite} ${prod} · WMS Fallback (${timeCentral})`,
           feedLabel: 'NOAA OpenGeo WMS (Fallback)'
         }
       : {
