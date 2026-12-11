@@ -532,7 +532,7 @@ describe('Data Pipeline & Network Resilience (@data-auditor)', () => {
       }
     });
     try {
-      await withMockFetch(async () => jsonResponse({ versionCode: 17, versionName: '1.8.2' }), async () => {
+      await withMockFetch(async () => jsonResponse({ versionCode: 20, versionName: '1.9.0' }), async () => {
         await updater.init(() => {});
         await updater.init(() => {});
         await updater.init(() => {});
@@ -641,7 +641,7 @@ describe('Data Pipeline & Network Resilience (@data-auditor)', () => {
       if (tries === 1) {
         return new Response('Busy', { status: 503, headers: { 'Retry-After': '0' } });
       }
-      return jsonResponse({ versionCode: 17, versionName: '1.8.2', publishedAt: '2026-11-29T19:20:00Z' });
+      return jsonResponse({ versionCode: 20, versionName: '1.9.0', publishedAt: '2026-12-11T00:55:00Z' });
     }, async () => {
       const r = await updater.checkForUpdates(true, { force: true, maxRetries: 2, retryBaseDelayMs: 5 });
       assertEqual(r.status, 'UP_TO_DATE', 'Should recover after 503 with Retry-After');
@@ -694,7 +694,7 @@ describe('Data Pipeline & Network Resilience (@data-auditor)', () => {
     }
   });
 
-  test('v1.8.2 OTA Zero-Loop Proof: versionCode 17 (with stale registration.waiting) & 16 return UP_TO_DATE; versionCode 18 returns UPDATE_AVAILABLE; applyUpdateNow waits for installing -> SKIP_WAITING -> controllerchange', async () => {
+  test('v1.9.0 OTA Zero-Loop Proof: versionCode 20 (with stale registration.waiting) & 19 return UP_TO_DATE; versionCode 21 returns UPDATE_AVAILABLE; applyUpdateNow waits for installing -> SKIP_WAITING -> controllerchange', async () => {
     const prevInited = updater._initialized;
     const prevReg = updater.registration;
     const prevAvail = updater.updateAvailable;
@@ -723,14 +723,14 @@ describe('Data Pipeline & Network Resilience (@data-auditor)', () => {
     };
 
     try {
-      // 1. Same version (versionCode: 17) with non-null stale registration.waiting -> MUST be UP_TO_DATE (zero loop!)
+      // 1. Same version (versionCode: 20) with non-null stale registration.waiting -> MUST be UP_TO_DATE (zero loop!)
       await withMockFetch(
-        async () => jsonResponse({ versionCode: 17, versionName: '1.8.2', publishedAt: '2026-11-29T19:20:00Z' }),
+        async () => jsonResponse({ versionCode: 20, versionName: '1.9.0', publishedAt: '2026-12-11T00:55:00Z' }),
         async () => {
-          const r17 = await updater.checkForUpdates(true, { force: true, maxRetries: 0 });
-          assertEqual(r17.status, 'UP_TO_DATE', 'versionCode 17 must return UP_TO_DATE even when registration.waiting is non-null');
-          assertEqual(updater.updateAvailable, false, 'updateAvailable must stay false for versionCode 17');
-          assertEqual(notifyCount, 0, 'onUpdateFound must NOT fire for versionCode 17');
+          const r20 = await updater.checkForUpdates(true, { force: true, maxRetries: 0 });
+          assertEqual(r20.status, 'UP_TO_DATE', 'versionCode 20 must return UP_TO_DATE even when registration.waiting is non-null');
+          assertEqual(updater.updateAvailable, false, 'updateAvailable must stay false for versionCode 20');
+          assertEqual(notifyCount, 0, 'onUpdateFound must NOT fire for versionCode 20');
           assert(
             skipMessages.some((m) => m && m.type === 'SKIP_WAITING'),
             'Stale same-version registration.waiting should be quietly activated via SKIP_WAITING'
@@ -738,26 +738,26 @@ describe('Data Pipeline & Network Resilience (@data-auditor)', () => {
         }
       );
 
-      // 2. Older version (versionCode: 16) with non-null registration.waiting -> MUST be UP_TO_DATE
+      // 2. Older version (versionCode: 19) with non-null registration.waiting -> MUST be UP_TO_DATE
       await withMockFetch(
-        async () => jsonResponse({ versionCode: 16, versionName: '1.8.1', publishedAt: '2026-11-29T19:05:00Z' }),
+        async () => jsonResponse({ versionCode: 19, versionName: '1.8.4', publishedAt: '2026-12-06T22:00:00Z' }),
         async () => {
-          const r16 = await updater.checkForUpdates(true, { force: true, maxRetries: 0 });
-          assertEqual(r16.status, 'UP_TO_DATE', 'versionCode 16 must return UP_TO_DATE');
-          assertEqual(updater.updateAvailable, false, 'updateAvailable must stay false for versionCode 16');
-          assertEqual(notifyCount, 0, 'onUpdateFound must NOT fire for versionCode 16');
+          const r19 = await updater.checkForUpdates(true, { force: true, maxRetries: 0 });
+          assertEqual(r19.status, 'UP_TO_DATE', 'versionCode 19 must return UP_TO_DATE');
+          assertEqual(updater.updateAvailable, false, 'updateAvailable must stay false for versionCode 19');
+          assertEqual(notifyCount, 0, 'onUpdateFound must NOT fire for versionCode 19');
         }
       );
 
-      // 3. Newer version (versionCode: 18) -> MUST be UPDATE_AVAILABLE
+      // 3. Newer version (versionCode: 21) -> MUST be UPDATE_AVAILABLE
       await withMockFetch(
-        async () => jsonResponse({ versionCode: 18, versionName: '1.8.3', publishedAt: '2026-11-30T12:00:00Z' }),
+        async () => jsonResponse({ versionCode: 21, versionName: '1.9.1', publishedAt: '2026-12-12T12:00:00Z' }),
         async () => {
-          const r18 = await updater.checkForUpdates(true, { force: true, maxRetries: 0 });
-          assertEqual(r18.status, 'UPDATE_AVAILABLE', 'versionCode 18 must return UPDATE_AVAILABLE');
-          assertEqual(updater.updateAvailable, true, 'updateAvailable must become true for versionCode 18');
-          assertEqual(notifyCount, 1, 'onUpdateFound must fire once for versionCode 18');
-          assertEqual(Number(lastNotifiedManifest?.versionCode), 18, 'onUpdateFound receives versionCode 18 manifest');
+          const r21 = await updater.checkForUpdates(true, { force: true, maxRetries: 0 });
+          assertEqual(r21.status, 'UPDATE_AVAILABLE', 'versionCode 21 must return UPDATE_AVAILABLE');
+          assertEqual(updater.updateAvailable, true, 'updateAvailable must become true for versionCode 21');
+          assertEqual(notifyCount, 1, 'onUpdateFound must fire once for versionCode 21');
+          assertEqual(Number(lastNotifiedManifest?.versionCode), 21, 'onUpdateFound receives versionCode 21 manifest');
         }
       );
 
@@ -1045,7 +1045,7 @@ describe('Pro Winter Suite Parity (@ios-winter-audit)', () => {
       assert(wssi.overlayGeoJson?.features?.length === 1, 'Overlay layer 19 GeoJSON populated');
     });
     assert(requestedUrls.some((u) => u.includes('/gridpoints/MEG/88,41')), 'NWS gridData endpoint queried');
-    assert(requestedUrls.some((u) => decodeURIComponent(u).includes('models=ncep_hrrr_conus,ncep_nbm_conus,ecmwf_ifs025,gfs_global')), 'Open-Meteo 4-model ensemble endpoint queried');
+    assert(requestedUrls.some((u) => decodeURIComponent(u).includes('models=ncep_hrrr_conus,ncep_nbm_conus,ecmwf_ifs025,ecmwf_aifs025_single,icon_global,gfs_global')), 'Open-Meteo 6-model ensemble endpoint queried');
     assert(requestedUrls.filter((u) => u.includes('wpc_wssi')).length >= 6, 'All 6 WSSI MapServer endpoints queried');
   });
 
@@ -1405,5 +1405,61 @@ describe('Pro Winter Suite Parity (@ios-winter-audit)', () => {
     assertEqual(staleEval.isStale, true, '22m old feed triggers isStale=true');
     assert(staleEval.summary.includes('CST') && staleEval.summary.includes('22m'),
       `Stale summary shows explicit CST timestamp and age: ${staleEval.summary}`);
+  });
+
+  test('v1.8.3 Battery Optimization: fetchNwsPointBundle caches forecast/hourly/gridData for 10m on silent polls while keeping ASOS obs live & force bypasses cache', async () => {
+    weatherApi.clearWeatherApiCache();
+    let fcCalls = 0;
+    let hrCalls = 0;
+    let gridCalls = 0;
+    let obsCalls = 0;
+
+    await withMockFetch(async (url) => {
+      if (url.includes('/points/')) {
+        return jsonResponse({
+          properties: {
+            cwa: 'MEG',
+            radarStation: 'KGWX',
+            forecast: 'https://api.weather.gov/gridpoints/MEG/88,41/forecast',
+            forecastHourly: 'https://api.weather.gov/gridpoints/MEG/88,41/forecast/hourly',
+            forecastGridData: 'https://api.weather.gov/gridpoints/MEG/88,41',
+            observationStations: 'https://api.weather.gov/gridpoints/MEG/88,41/stations',
+            relativeLocation: { properties: { city: 'Booneville', state: 'MS' } }
+          }
+        });
+      }
+      if (url.endsWith('/forecast')) {
+        fcCalls += 1;
+        return jsonResponse({ properties: { periods: [{ temperature: 74 }] } });
+      }
+      if (url.endsWith('/forecast/hourly')) {
+        hrCalls += 1;
+        return jsonResponse({ properties: { periods: [{ temperature: 74 }] } });
+      }
+      if (url.endsWith('/gridpoints/MEG/88,41')) {
+        gridCalls += 1;
+        return jsonResponse({ properties: { elevation: { value: 150, unitCode: 'wmoUnit:m' }, temperature: { values: [] } } });
+      }
+      if (url.endsWith('/stations')) {
+        return jsonResponse({ features: [{ properties: { stationIdentifier: 'KTUP' } }] });
+      }
+      if (url.includes('/observations')) {
+        obsCalls += 1;
+        return jsonResponse({ properties: { timestamp: new Date().toISOString(), temperature: { value: 23, unitCode: 'wmoUnit:degC' } } });
+      }
+      return jsonResponse({});
+    }, async () => {
+      await weatherApi.fetchNwsPointBundle(34.6581, -88.5667, false, { maxRetries: 0 });
+      await weatherApi.fetchNwsPointBundle(34.6581, -88.5667, false, { maxRetries: 0 });
+      assertEqual(fcCalls, 1, 'Silent poll 2 reuses 10m cached /forecast');
+      assertEqual(hrCalls, 1, 'Silent poll 2 reuses 10m cached /forecast/hourly');
+      assertEqual(gridCalls, 1, 'Silent poll 2 reuses 10m cached /gridpoints');
+      assertEqual(obsCalls, 2, 'Silent poll 2 keeps live ASOS /observations fresh');
+
+      await weatherApi.fetchNwsPointBundle(34.6581, -88.5667, true, { maxRetries: 0 });
+      assertEqual(fcCalls, 2, 'Manual force=true bypasses 10m /forecast cache');
+      assertEqual(hrCalls, 2, 'Manual force=true bypasses 10m /forecast/hourly cache');
+      assertEqual(gridCalls, 2, 'Manual force=true bypasses 10m /gridpoints cache');
+    });
   });
 });

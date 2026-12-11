@@ -363,13 +363,13 @@ describe('Unit Conversions & Exact Hand-Calculated Severe-Weather Math (@alert-a
     assertEqual(env.bulkShear0to6KmKt, 61, '0-6km bulk shear = round(60.8276) = 61 kt');
     assertEqual(env.lclMeters, 625, 'Espy LCL = 625 m');
     assertClose(env.lapseRate700to500, 8.0, 0.05, '700-500 hPa lapse rate = 8.0 C/km');
-    assertClose(env.bunkersSpeedKt, 29, 1, 'Bunkers RM speed ~29 kt');
-    assertClose(env.bunkersHeadingDeg, 92.92, 0.5, 'Bunkers RM heading ~92.9°');
-    assertClose(env.srh0to1Km, 169, 2, '0-1 km SRH ~169 m²/s²');
-    assertClose(env.srh0to3Km, 343, 2, '0-3 km SRH ~343 m²/s²');
-    assertClose(env.stp, 1.7, 0.1, 'Fixed-layer STP = 1.7');
-    // Official SPC SCP uses EBWD term capped at 1.0 for >= 20 m/s: (1500/1000)*(343.422/50)*1.0 = 10.3
-    assertClose(env.scp, 10.3, 0.2, 'Official SPC Supercell Composite SCP = 10.3');
+    assertClose(env.bunkersSpeedKt, 38.4, 1, 'Trapezoidal Bunkers RM speed ~38.4 kt');
+    assertClose(env.bunkersHeadingDeg, 93.37, 0.5, 'Trapezoidal Bunkers RM heading ~93.4°');
+    assertClose(env.srh0to1Km, 202, 2, '0-1 km SRH ~202 m²/s²');
+    assertClose(env.srh0to3Km, 361, 2, '0-3 km SRH ~361 m²/s²');
+    assertClose(env.stp, 2.0, 0.1, 'Fixed-layer STP = 2.0');
+    // Official SPC SCP uses EBWD term capped at 1.0 for >= 20 m/s: (1500/1000)*(361.09/50)*1.0*1.0 = 10.8
+    assertClose(env.scp, 10.8, 0.2, 'Official SPC Supercell Composite SCP = 10.8');
 
     // Also verify SCP shear threshold: < 10 m/s (~19.4 kt) -> SCP = 0; 15 m/s (~29.2 kt) -> linear 0.75
     const lowShearOm = {

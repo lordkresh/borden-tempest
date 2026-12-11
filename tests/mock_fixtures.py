@@ -470,6 +470,8 @@ def build_open_meteo_winter_models_payload(
         ("ncep_hrrr_conus", 0.0, 1.0, 1.5 if is_warm else 1.0, True, False, True),
         ("ncep_nbm_conus", 0.6, 0.9, 0.3 if is_warm else 1.0, False, False, False),
         ("ecmwf_ifs025", -0.4, 1.05, 2.2 if is_warm else 1.0, True, True, False),
+        ("ecmwf_aifs025_single", -0.2, 1.0, 1.2 if is_warm else 1.0, True, True, False),
+        ("icon_global", 0.2, 1.0, 1.1 if is_warm else 1.0, True, True, False),
         ("gfs_global", 0.3, 0.95, 0.5 if is_warm else 1.0, True, False, True),
     ]
 
@@ -1204,8 +1206,15 @@ class MockWeatherRouter:
             if "/gridpoints/" in path:
                 is_denver = "/BOU/" in path
                 return _resp({"status": 200, "content_type": "application/geo+json", "body": build_nws_griddata_payload(now, self.scenario, is_denver=is_denver)})
-            if "/observations/latest" in path:
-                return _resp({"status": 200, "content_type": "application/geo+json", "body": build_nws_observation_payload(now, scenario=self.scenario)})
+            if path.endswith("/observations") or "/observations/latest" in path:
+                obs_single = build_nws_observation_payload(now, scenario=self.scenario)
+                if path.endswith("/observations"):
+                    return _resp({
+                        "status": 200,
+                        "content_type": "application/geo+json",
+                        "body": {"type": "FeatureCollection", "features": [obs_single]},
+                    })
+                return _resp({"status": 200, "content_type": "application/geo+json", "body": obs_single})
             if path.startswith("/products/types/AFD/"):
                 return _resp({"status": 200, "content_type": "application/ld+json", "body": {"@graph": [{"id": "afd-mock-1"}]}})
             if path.startswith("/products/"):

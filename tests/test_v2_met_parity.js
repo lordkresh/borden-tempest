@@ -571,4 +571,371 @@ describe('Borden Tempest v2.0 Spec §9.3 Parity & WoFS Compliance Suite (@ios-en
     });
     assertEqual(consFallback.allWeatherHazards.fogRisk, 'DENSE_FOG', 'When HRRR & NBM visibility are both null, GFS fallback resolves DENSE_FOG');
   });
+
+  test('v1.8.3 Storm/CAPE Parity: geopotential height ft-to-m (ft + >8500 guard), SCP CIN gate, zero cross-hour stitching, & un-sheared tropical pulse gate', () => {
+    const nowMs = Date.UTC(2026, 6, 15, 18, 0, 0);
+    const MPH_PER_KT = 1 / 0.868976;
+    const M_TO_FT = 1 / 0.3048;
+
+    // 1. Geopotential height in feet (precipitation_unit=inch API response) -> must convert ft -> m for true ~7.0 C/km lapse rate & SHIP > 0
+    const makeFeetOm = (withFtUnits) => ({
+      hourly_units: {
+        temperature_2m: '°F',
+        wind_speed_10m: 'mp/h',
+        temperature_700hPa: '°F',
+        temperature_500hPa: '°F',
+        ...(withFtUnits ? { geopotential_height_700hPa: 'ft', geopotential_height_500hPa: 'ft' } : {})
+      },
+      hourly: {
+        time: [new Date(nowMs).toISOString()],
+        cape: [2200],
+        convective_inhibition: [-20],
+        temperature_2m: [88],
+        dew_point_2m: [71], // Td~21.7C -> w~16.5 g/kg
+        surface_pressure: [1008],
+        wind_speed_10m: [12 * MPH_PER_KT], wind_direction_10m: [170],
+        wind_speed_925hPa: [28 * MPH_PER_KT], wind_direction_925hPa: [200],
+        wind_speed_850hPa: [36 * MPH_PER_KT], wind_direction_850hPa: [225],
+        wind_speed_700hPa: [42 * MPH_PER_KT], wind_direction_700hPa: [245],
+        wind_speed_500hPa: [48 * MPH_PER_KT], wind_direction_500hPa: [260],
+        temperature_700hPa: [46.4], // +8.0 C
+        temperature_500hPa: [12.2], // -11.0 C -> dT = 19C over 2.7km = 7.0 C/km!
+        geopotential_height_700hPa: [Math.round(3100 * M_TO_FT)], // ~10171 ft
+        geopotential_height_500hPa: [Math.round(5800 * M_TO_FT)]  // ~19029 ft
+      }
+    });
+    const envFtUnits = analyzers.analyzeEnvironment(makeFeetOm(true), { tempF: 88, dewpointF: 71 }, 0, { nowMs });
+    assertClose(envFtUnits.lapseRate700to500, 7.0, 0.2, 'ft-unit 700/500 heights yield ~7.0 C/km (not ~2.1 C/km)');
+    assert(envFtUnits.ship >= 0.8, `Restored 7.0 C/km lapse rate yields SHIP >= 0.8, got ${envFtUnits.ship}`);
+    assert(envFtUnits.peakDcape12h >= 800, `Restored lapse rate yields realistic DCAPE >= 800, got ${envFtUnits.peakDcape12h}`);
+    const envUnitlessFeet = analyzers.analyzeEnvironment(makeFeetOm(false), { tempF: 88, dewpointF: 71 }, 0, { nowMs });
+    assertClose(envUnitlessFeet.lapseRate700to500, 7.0, 0.2, 'Defensive >8500m guard converts unitless feet -> meters');
+
+    // 2. Official SPC scpCinTerm gating (|CIN| <= 40 => 1.0x, 120 => 0.5x, >= 200 => 0.0x)
+    const makeCinOm = (cinVal) => ({
+      hourly_units: { temperature_2m: '°F', wind_speed_10m: 'mp/h', geopotential_height_700hPa: 'm', geopotential_height_500hPa: 'm' },
+      hourly: {
+        time: [new Date(nowMs).toISOString()],
+        cape: [1500],
+        convective_inhibition: [cinVal],
+        temperature_2m: [77], dew_point_2m: [68],
+        wind_speed_10m: [10 * MPH_PER_KT], wind_direction_10m: [180],
+        wind_speed_925hPa: [25 * MPH_PER_KT], wind_direction_925hPa: [210],
+        wind_speed_850hPa: [40 * MPH_PER_KT], wind_direction_850hPa: [240],
+        wind_speed_700hPa: [50 * MPH_PER_KT], wind_direction_700hPa: [255],
+        wind_speed_500hPa: [60 * MPH_PER_KT], wind_direction_500hPa: [270],
+        temperature_700hPa: [41], temperature_500hPa: [5],
+        geopotential_height_700hPa: [3000], geopotential_height_500hPa: [5500]
+      }
+    });
+    const scpLowCin = analyzers.analyzeEnvironment(makeCinOm(-30), { tempF: 77, dewpointF: 68 }, 0, { nowMs }).scp;
+    const scpMidCin = analyzers.analyzeEnvironment(makeCinOm(-120), { tempF: 77, dewpointF: 68 }, 0, { nowMs }).scp;
+    const scpHighCin = analyzers.analyzeEnvironment(makeCinOm(-250), { tempF: 77, dewpointF: 68 }, 0, { nowMs }).scp;
+    assert(scpLowCin > 8, `CIN=-30 preserves full SCP (${scpLowCin})`);
+    assertClose(scpMidCin, scpLowCin * 0.5, 0.2, `CIN=-120 tapers SCP to 0.5x (${scpMidCin} vs ${scpLowCin})`);
+    assertEqual(scpHighCin, 0, 'CIN=-250 zeroes SCP via scpCinTerm');
+
+    // 3. Zero cross-hour stitching: morning LLJ shear + afternoon weak-shear CAPE MUST NOT trigger DISCRETE_SUPERCELL / Primed
+    const omStitch = {
+      hourly_units: { temperature_2m: '°F', wind_speed_10m: 'mp/h', geopotential_height_700hPa: 'm', geopotential_height_500hPa: 'm' },
+      hourly: {
+        time: [0, 1].map((h) => new Date(nowMs + h * 3600000).toISOString()),
+        cape: [150, 1200],
+        convective_inhibition: [-15, -15],
+        temperature_2m: [68, 84],
+        dew_point_2m: [62, 65],
+        wind_speed_10m: [12 * MPH_PER_KT, 8 * MPH_PER_KT], wind_direction_10m: [160, 210],
+        wind_speed_925hPa: [32 * MPH_PER_KT, 14 * MPH_PER_KT], wind_direction_925hPa: [200, 220],
+        wind_speed_850hPa: [42 * MPH_PER_KT, 18 * MPH_PER_KT], wind_direction_850hPa: [235, 230],
+        wind_speed_700hPa: [48 * MPH_PER_KT, 22 * MPH_PER_KT], wind_direction_700hPa: [250, 240],
+        wind_speed_500hPa: [55 * MPH_PER_KT, 26 * MPH_PER_KT], wind_direction_500hPa: [265, 250],
+        temperature_700hPa: [42, 42], temperature_500hPa: [12, 12],
+        geopotential_height_700hPa: [3100, 3100], geopotential_height_500hPa: [5800, 5800]
+      }
+    };
+    const envNoStitch = analyzers.analyzeEnvironment(omStitch, { tempF: 68, dewpointF: 62 }, 0, { nowMs });
+    assert(envNoStitch.convectiveMode !== 'DISCRETE_SUPERCELL', `Cross-hour stitching must NOT produce DISCRETE_SUPERCELL (${envNoStitch.convectiveMode})`);
+    assert(envNoStitch.regime !== 'Tornado Environment Primed', `Cross-hour stitching must NOT produce Primed (${envNoStitch.regime})`);
+    assert(envNoStitch.hazards.tornado.rank < 3, `Cross-hour stitching must keep Tornado rank < HIGH (${envNoStitch.hazards.tornado.rank})`);
+
+    // 4. Un-sheared Miami tropical pulse (CAPE=1600, ~7 kt shear, DCAPE >= 750) -> PULSE_ORDINARY, wind <= 1, hail = 0, tor = 0
+    const omMiami = {
+      hourly_units: { temperature_2m: '°F', wind_speed_10m: 'mp/h', geopotential_height_700hPa: 'm', geopotential_height_500hPa: 'm' },
+      hourly: {
+        time: [new Date(nowMs).toISOString()],
+        cape: [1600],
+        convective_inhibition: [-10],
+        temperature_2m: [90], // 32.2 C
+        dew_point_2m: [72],   // 22.2 C -> dewDep = 10C -> rawDcape = 450 + 176 + 400 = 1026
+        wind_speed_10m: [10 * MPH_PER_KT], wind_direction_10m: [110],
+        wind_speed_925hPa: [12 * MPH_PER_KT], wind_direction_925hPa: [115],
+        wind_speed_850hPa: [13 * MPH_PER_KT], wind_direction_850hPa: [120],
+        wind_speed_700hPa: [14 * MPH_PER_KT], wind_direction_700hPa: [125],
+        wind_speed_500hPa: [16 * MPH_PER_KT], wind_direction_500hPa: [130],
+        temperature_700hPa: [46.4], temperature_500hPa: [15.8], // LR ~6.3 C/km
+        geopotential_height_700hPa: [3150], geopotential_height_500hPa: [5850]
+      }
+    };
+    const envMiami = analyzers.analyzeEnvironment(omMiami, { tempF: 90, dewpointF: 72 }, 0, { nowMs });
+    assertEqual(envMiami.convectiveMode, 'PULSE_ORDINARY', `Un-sheared tropical pulse must be PULSE_ORDINARY, got ${envMiami.convectiveMode}`);
+    assert(envMiami.hazards.wind.rank <= 1, `Un-sheared tropical pulse wind rank <= 1, got ${envMiami.hazards.wind.rank}`);
+    assertEqual(envMiami.hazards.hail.rank, 0, 'Un-sheared tropical pulse hail rank === 0');
+    assertEqual(envMiami.hazards.tornado.rank, 0, 'Un-sheared tropical pulse tornado rank === 0');
+  });
+
+  test('v1.8.4 Storm Cell Calibration, Cross-Radar Veto, 20m Corridor Cooldown & Flood Watch Storm-Watch Exclusion (Android v1.6.10 Parity)', () => {
+    const userLat = 34.8404;
+    const userLon = -88.3117;
+    const nowMs = Date.parse('2026-12-06T13:12:00Z');
+    const mkCell = (nexrad, stormId, lat, lon, {
+      tvs = 'NONE', meso = 'NONE', poh = 0, posh = 0, max_size = 0, vil = 0, top = 0, drct = 225, sknt = 35, max_dbz = 50, valid = '2026-12-06T13:07:00Z'
+    } = {}) => ({
+      type: 'Feature',
+      geometry: { type: 'Point', coordinates: [lon, lat] },
+      properties: { nexrad, storm_id: stormId, tvs, meso, poh, posh, max_size, vil, top, drct, sknt, max_dbz, valid }
+    });
+
+    // 1. Exact live Burnsville MS morning rain cells from 2026-12-06 13:05-13:07Z -> ZERO severe/supercell alarms
+    const liveMorningRain = {
+      type: 'FeatureCollection',
+      features: [
+        mkCell('BMX', 'H5', 34.67, -88.49, { meso: '3', posh: 30, max_size: 0.01, vil: 19, top: 25, drct: 224, sknt: 51, max_dbz: 52, valid: '2026-12-06T13:07:16Z' }),
+        mkCell('BMX', 'E6', 34.55, -88.68, { meso: '3', posh: 20, max_size: 0.01, vil: 20, top: 23, drct: 251, sknt: 35, max_dbz: 52, valid: '2026-12-06T13:07:16Z' }),
+        mkCell('NQA', 'U9', 34.68, -88.51, { meso: '2', posh: 20, max_size: 0.01, vil: 20, top: 22, drct: 230, sknt: 35, max_dbz: 53, valid: '2026-12-06T13:05:10Z' }),
+        mkCell('GWX', 'I7', 34.79, -88.35, { meso: '5', vil: 5, top: 15, drct: 240, sknt: 35, max_dbz: 50, valid: '2026-12-06T13:06:58Z' }),
+        mkCell('BMX', 'T6', 34.78, -88.36, { meso: '5', vil: 9, top: 17, drct: 237, sknt: 35, max_dbz: 47, valid: '2026-12-06T13:07:16Z' }),
+        mkCell('NQA', 'P2', 34.62, -88.58, { meso: '6', vil: 1, top: 16, drct: 225, sknt: 30, max_dbz: 36, valid: '2026-12-06T13:05:10Z' }),
+        mkCell('GWX', 'B0', 34.56, -88.69, { meso: '3', vil: 11, top: 13, drct: 242, sknt: 35, max_dbz: 51, valid: '2026-12-06T13:06:58Z' })
+      ]
+    };
+    const rainRes = analyzers.analyzeStormCells(liveMorningRain, userLat, userLon, 150, nowMs);
+    for (const c of rainRes) {
+      assert(
+        c.threatLevel !== 'SUPERCELL' && c.threatLevel !== 'TORNADO_TVS' && c.dangerScore < 60 && c.threatScore < 2,
+        `Burnsville rain cell ${c.id} must stay non-severe/non-supercell (got ${c.threatLevel}, score=${c.dangerScore})`
+      );
+    }
+
+    // 2. Cross-Radar Nearest-Site Veto: distant BMX (128 mi) vs closer GWX (60 mi) seeing ordinary rain
+    const crossConflict = {
+      type: 'FeatureCollection',
+      features: [
+        mkCell('BMX', 'Z9', 34.70, -88.45, { meso: '4', poh: 10, posh: 40, max_size: 0.25, vil: 28, top: 29, max_dbz: 57, sknt: 45 }),
+        mkCell('GWX', 'A2', 34.71, -88.44, { vil: 8, top: 16, max_dbz: 49, sknt: 35 })
+      ]
+    };
+    const vetoedRes = analyzers.analyzeStormCells(crossConflict, userLat, userLon, 150, nowMs);
+    assert(vetoedRes.every((c) => c.dangerScore < 60), 'Cross-radar veto must block distant BMX supercell when closer GWX sees ordinary rain');
+
+    // 3. Positive Control: Genuine GWX rotating supercell
+    const realSup = {
+      type: 'FeatureCollection',
+      features: [mkCell('GWX', 'S1', 34.60, -88.55, { meso: '4', poh: 60, posh: 80, max_size: 1.25, vil: 38, top: 34, max_dbz: 62, sknt: 45 })]
+    };
+    const supRes = analyzers.analyzeStormCells(realSup, userLat, userLon, 150, nowMs);
+    assertEqual(supRes.length, 1, 'Real GWX supercell returned');
+    assertEqual(supRes[0].threatLevel, 'SUPERCELL', 'Real GWX supercell classified as SUPERCELL');
+    assertEqual(supRes[0].threatScore, 3, 'Real GWX supercell threatScore === 3');
+    assertEqual(supRes[0].dangerScore, 82, 'Real GWX supercell dangerScore === 82');
+
+    // 4. Positive Control: Genuine GWX HSLC TVS
+    const hslcTvs = {
+      type: 'FeatureCollection',
+      features: [mkCell('GWX', 'T1', 34.62, -88.50, { tvs: 'TVS', meso: '3', poh: 10, posh: 10, max_size: 0.25, vil: 20, top: 22, max_dbz: 56, sknt: 50 })]
+    };
+    const tvsRes = analyzers.analyzeStormCells(hslcTvs, userLat, userLon, 150, nowMs);
+    assertEqual(tvsRes.length, 1, 'HSLC TVS cell returned');
+    assertEqual(tvsRes[0].threatLevel, 'TORNADO_TVS', 'HSLC TVS classified as TORNADO_TVS');
+    assertEqual(tvsRes[0].tvs, 'TVS', 'HSLC TVS verifiedTvs preserved');
+    assertEqual(tvsRes[0].dangerScore, 96, 'HSLC TVS dangerScore === 96');
+
+    // 5. Cool-season near/shallow STRONG cells (visible, score 36, meso=null)
+    const coolNear = {
+      type: 'FeatureCollection',
+      features: [
+        mkCell('BMX', 'E6', 34.55, -88.68, { meso: '2', vil: 18, top: 20, drct: 252, sknt: 29, max_dbz: 53, valid: '2026-12-06T13:07:16Z' }),
+        mkCell('GWX', 'B0', 34.56, -88.69, { meso: '4', vil: 15, top: 16, drct: 247, sknt: 33, max_dbz: 52 })
+      ]
+    };
+    const coolNearRes = analyzers.analyzeStormCells(coolNear, userLat, userLon, 150, nowMs);
+    assertEqual(coolNearRes.length, 1, 'Cool-season near cells clustered into 1 STRONG cell');
+    assertEqual(coolNearRes[0].threatLevel, 'STRONG', 'Cool-season cluster classified as STRONG');
+    assertEqual(coolNearRes[0].threatScore, 1, 'Cool-season cluster threatScore === 1');
+    assertEqual(coolNearRes[0].dangerScore, 36, 'Cool-season cluster dangerScore === 36');
+    assertEqual(coolNearRes[0].meso, null, 'Cool-season cluster suppresses bogus meso rotation');
+
+    // 6. Distant-radar severe core NQA/Q8 (125 mi from KNQA) -> SEVERE (score 62, meso=null)
+    const midSevere = {
+      type: 'FeatureCollection',
+      features: [mkCell('NQA', 'Q8', 33.58, -88.78, { meso: '3', poh: 20, posh: 80, max_size: 0.75, vil: 41, top: 28, drct: 242, sknt: 37, max_dbz: 56 })]
+    };
+    const midSvrRes = analyzers.analyzeStormCells(midSevere, userLat, userLon, 150, nowMs);
+    assertEqual(midSvrRes.length, 1, 'Distant severe core NQA/Q8 retained at 150-mi radius');
+    assertEqual(midSvrRes[0].threatLevel, 'SEVERE', 'NQA/Q8 classified as SEVERE');
+    assertEqual(midSvrRes[0].dangerScore, 62, 'NQA/Q8 dangerScore === 62');
+    assertEqual(midSvrRes[0].meso, null, 'Distant NQA/Q8 suppresses meso promotion');
+
+    // 7. Close-radar rotating storm GWX/Y9 (44 mi from KGWX) -> SUPERCELL (score 82)
+    const nearGwxRot = {
+      type: 'FeatureCollection',
+      features: [mkCell('GWX', 'Y9', 33.44, -88.35, { meso: '4', poh: 20, posh: 60, max_size: 0.50, vil: 27, top: 32, drct: 246, sknt: 39, max_dbz: 57 })]
+    };
+    const gwxRotRes = analyzers.analyzeStormCells(nearGwxRot, userLat, userLon, 150, nowMs);
+    assertEqual(gwxRotRes.length, 1, 'Close-radar rotating cell GWX/Y9 returned');
+    assertEqual(gwxRotRes[0].threatLevel, 'SUPERCELL', 'GWX/Y9 classified as SUPERCELL');
+    assertEqual(gwxRotRes[0].dangerScore, 82, 'GWX/Y9 dangerScore === 82');
+
+    // 8. isActiveStormWatchTrigger excludes areal Flood Watch
+    assertEqual(analyzers.isActiveStormWatchTrigger({ tier: 'WATCH', event: 'Flood Watch', isExpired: false }), false, 'Flood Watch must NOT trigger 60s Storm Watch');
+    assertEqual(analyzers.isActiveStormWatchTrigger({ tier: 'WATCH', event: 'Areal Flood Watch', isExpired: false }), false, 'Areal Flood Watch must NOT trigger 60s Storm Watch');
+    assertEqual(analyzers.isActiveStormWatchTrigger({ tier: 'WATCH', event: 'Tornado Watch', isExpired: false }), true, 'Tornado Watch triggers Storm Watch');
+    assertEqual(analyzers.isActiveStormWatchTrigger({ tier: 'WATCH', event: 'Severe Thunderstorm Watch', isExpired: false }), true, 'Severe Thunderstorm Watch triggers Storm Watch');
+    assertEqual(analyzers.isActiveStormWatchTrigger({ tier: 'SEVERE', event: 'Flash Flood Warning', isExpired: false }), true, 'Flash Flood Warning triggers Storm Watch');
+    assertEqual(analyzers.isActiveStormWatchTrigger({ tier: 'CRITICAL', event: 'Tornado Warning', isExpired: false }), true, 'Tornado Warning triggers Storm Watch');
+
+    // 9. evaluateProactiveCellNotification 20-min corridor cooldown + escalation/TVS bypass
+    const strongCell = { id: 'GWX_S0', threatLevel: 'STRONG', threatScore: 1, dangerScore: 36, tvs: null, intercept: { verdict: 'DIRECT_INTERCEPT' } };
+    const svrCellA = { id: 'NQA_A1', threatLevel: 'SEVERE', threatScore: 2, dangerScore: 62, tvs: null, intercept: { verdict: 'DIRECT_INTERCEPT' } };
+    const svrCellB = { id: 'NQA_B2', threatLevel: 'SEVERE', threatScore: 2, dangerScore: 62, tvs: null, intercept: { verdict: 'NEAR_MISS' } };
+    const supCellC = { id: 'GWX_C3', threatLevel: 'SUPERCELL', threatScore: 3, dangerScore: 82, tvs: null, intercept: { verdict: 'DIRECT_INTERCEPT' } };
+    const tvsCellD = { id: 'GWX_D4', threatLevel: 'TORNADO_TVS', threatScore: 4, dangerScore: 96, tvs: 'TVS', intercept: { verdict: 'DIRECT_INTERCEPT' } };
+
+    assertEqual(analyzers.evaluateProactiveCellNotification(strongCell, {}, nowMs).shouldNotify, false, 'STRONG (dangerScore=36) never fires proactive push');
+    const firstSvr = analyzers.evaluateProactiveCellNotification(svrCellA, {}, nowMs);
+    assertEqual(firstSvr.shouldNotify, true, 'Initial SEVERE cell fires proactive notification');
+
+    const notifiedState = {
+      [firstSvr.cellKey]: { fp: firstSvr.cellFp, ts: nowMs },
+      [firstSvr.corridorKey]: { fp: String(firstSvr.cellRank), rank: firstSvr.cellRank, ts: nowMs }
+    };
+    const fiveMinLater = nowMs + 5 * 60 * 1000;
+    const churnSvr = analyzers.evaluateProactiveCellNotification(svrCellB, notifiedState, fiveMinLater);
+    assertEqual(churnSvr.shouldNotify, false, 'Different SEVERE cell ID within 20m corridor cooldown suppressed');
+    assertEqual(churnSvr.reason, 'corridor_cooldown', 'Reason recorded as corridor_cooldown');
+
+    const escalateSup = analyzers.evaluateProactiveCellNotification(supCellC, notifiedState, fiveMinLater);
+    assertEqual(escalateSup.shouldNotify, true, 'Escalation to SUPERCELL bypasses SEVERE corridor cooldown immediately');
+
+    notifiedState[escalateSup.corridorKey] = { fp: String(escalateSup.cellRank), rank: escalateSup.cellRank, ts: fiveMinLater };
+    const tvsBypass = analyzers.evaluateProactiveCellNotification(tvsCellD, notifiedState, fiveMinLater + 60000);
+    assertEqual(tvsBypass.shouldNotify, true, 'TVS cell bypasses corridor cooldown immediately');
+
+    const after21m = fiveMinLater + 21 * 60 * 1000;
+    assertEqual(analyzers.evaluateProactiveCellNotification(svrCellB, notifiedState, after21m).shouldNotify, true, 'Same-tier cell allowed after 20m corridor cooldown');
+  });
+
+  test('v1.9.0 Forecasting Strengthening (Android v1.7.0 Parity): 7-Source AIFS+ICON, Live Hour-0 BMA Reweighting, validHours48 Guard, mosFrontalDamping & reconcileWmoCode', () => {
+    const nowMs = Date.UTC(2026, 11, 11, 12, 0, 0);
+    const hours = 60;
+    const times = Array.from({ length: hours }, (_, h) => new Date(nowMs + h * 3600000).toISOString());
+    const fill = (v) => Array(hours).fill(v);
+
+    // 1. 7-Source AIFS + ICON ensemble with partial 24h HRRR run (HRRR = 24h valid, globals = 60h) + Hour-0 BMA test
+    // Scenario: Hour-0 ASOS = 50°F. HRRR & GFS are cold-biased at Hour-0 (40°F, 10°F error) and stay cool at h=3 (41°F).
+    // AIFS & ICON match Hour-0 truth closely (50°F, 0°F error) and predict 52°F at h=3.
+    const hrrrT = Array.from({ length: hours }, (_, h) => (h < 24 ? (h === 0 ? 40.0 : 41.0) : null));
+    const omEns = {
+      latitude: 34.6579,
+      longitude: -88.5667,
+      elevation: 146,
+      utc_offset_seconds: 0,
+      hourly_units: {
+        temperature_2m_ncep_hrrr_conus: '°F',
+        temperature_2m_ncep_nbm_conus: '°F',
+        temperature_2m_ecmwf_ifs025: '°F',
+        temperature_2m_ecmwf_aifs025_single: '°F',
+        temperature_2m_icon_global: '°F',
+        temperature_2m_gfs_global: '°F',
+        precipitation_ncep_hrrr_conus: 'inch',
+        precipitation_ecmwf_ifs025: 'inch',
+        precipitation_ecmwf_aifs025_single: 'inch',
+        precipitation_icon_global: 'inch',
+        precipitation_gfs_global: 'inch'
+      },
+      hourly: {
+        time: times,
+        temperature_2m_ncep_hrrr_conus: hrrrT,
+        temperature_2m_ncep_nbm_conus: fill(50.0),
+        temperature_2m_ecmwf_ifs025: fill(50.0),
+        temperature_2m_ecmwf_aifs025_single: Array.from({ length: hours }, (_, h) => (h === 0 ? 50.0 : 52.0)),
+        temperature_2m_icon_global: Array.from({ length: hours }, (_, h) => (h === 0 ? 50.0 : 52.0)),
+        temperature_2m_gfs_global: fill(40.0),
+        precipitation_ncep_hrrr_conus: fill(0.25),
+        precipitation_ncep_nbm_conus: fill(0.01),
+        precipitation_ecmwf_ifs025: fill(0.01),
+        precipitation_ecmwf_aifs025_single: fill(0.01),
+        precipitation_icon_global: fill(0.01),
+        precipitation_gfs_global: fill(0.01),
+        snowfall_ecmwf_ifs025: fill(0.0),
+        wind_speed_10m_ecmwf_aifs025_single: fill(8.0),
+        wind_gusts_10m_ecmwf_aifs025_single: fill(14.0),
+        wind_direction_10m_ecmwf_aifs025_single: fill(200),
+        wind_direction_10m_icon_global: fill(220),
+        soil_temperature_0cm_ecmwf_aifs025_single: fill(44.0),
+        soil_temperature_6cm_icon_global: fill(46.0),
+        weather_code_ncep_hrrr_conus: fill(0)
+      }
+    };
+
+    const nwsObs = [{
+      stationId: 'KCRX',
+      stationName: 'Corinth Roscoe Turner',
+      distanceMi: 12.0,
+      elevationFt: 425,
+      timestampMs: nowMs - 15 * 60000,
+      props: {
+        timestamp: new Date(nowMs - 15 * 60000).toISOString(),
+        temperature: { value: 10.0, unitCode: 'wmoUnit:degC' }, // 50°F
+        dewpoint: { value: 4.44, unitCode: 'wmoUnit:degC' },
+        windSpeed: { value: 16.09, unitCode: 'wmoUnit:km_h-1' },
+        windGust: { value: 32.19, unitCode: 'wmoUnit:km_h-1' }, // ~20 mph gust
+        windDirection: { value: 210 },
+        visibility: { value: 16093, unitCode: 'wmoUnit:m' },
+        textDescription: 'Mostly Cloudy'
+      }
+    }];
+
+    const consensus = analyzers.buildMultiModelConsensus({
+      nwsBundle: {
+        elevationFt: 425,
+        gridData: {
+          temperature: { uom: 'wmoUnit:degF', values: [{ validTime: `${times[0].slice(0, 19)}Z/PT72H`, value: 50.0 }] },
+          quantitativePrecipitation: { uom: 'wmoUnit:in', values: [{ validTime: `${times[0].slice(0, 19)}Z/PT48H`, value: 0.48 }] }
+        },
+        observations: nwsObs
+      },
+      openMeteoEnsemble: omEns,
+      userLat: 34.6579,
+      userLon: -88.5667,
+      userElevFt: 425,
+      nowMs
+    });
+
+    assert(consensus.activeModels.includes('AIFS') && consensus.activeModels.includes('ICON'), 'Active models must include AIFS and ICON');
+    assertEqual(consensus.activeModels.length, 7, 'All 7 sources detected when grid + 6 OM models present');
+    assertClose(consensus.asosMos.obsGustMph, 20.0, 0.5, 'ASOS MOS computes obsGustMph');
+    assertEqual(consensus.asosMos.obsWindDirDeg, 210, 'ASOS MOS computes circular obsWindDirDeg');
+
+    // Partial HRRR (24 valid hours) must NOT distort 48h QPF spread against 48h global models (all at ~0.48 in)
+    const hrrrSum = consensus.perModelSummary.find((m) => m.name === 'HRRR');
+    assertEqual(hrrrSum?.validHours48, 24, 'HRRR validHours48 tracks partial 24h availability');
+    assert(consensus.qpfSpreadIn <= 0.05, `validHours48>=42 filter excludes 24h partial HRRR QPF distortion (${consensus.qpfSpreadIn})`);
+
+    // Live Hour-0 BMA down-weights cold-biased HRRR/GFS at h=3 so rawTempF moves warmer than static mean
+    const staticW3 = 0.22 * 50 + 0.28 * 41 + 0.20 * 50 + 0.07 * 50 + 0.04 * 40 + 0.12 * 52 + 0.07 * 52;
+    assert(consensus.hourly[3].rawTempF > staticW3 + 0.5, `BMA Hour-1..18 down-weights 10°F-biased Hour-0 models (bma=${consensus.hourly[3].rawTempF} > static=${staticW3.toFixed(2)})`);
+
+    // 2. mosFrontalDamping: no damping <= 12°F swing, damped to 0.35 on >= 22.4°F frontal swing in h=1..12
+    assertEqual(analyzers.mosFrontalDamping(70, 60, 6), 1.0, '10°F swing preserves full MOS weight');
+    assertEqual(analyzers.mosFrontalDamping(70, 42, 6), 0.35, '28°F Arctic frontal swing damps MOS to 0.35 floor');
+    assertEqual(analyzers.mosFrontalDamping(70, 42, 0), 1.0, 'Hour-0 never damped');
+
+    // 3. reconcileWmoCode
+    assertEqual(analyzers.reconcileWmoCode(0, 0.20, 0, 60, 10, 72, '', 90), 95, 'High thunder -> WMO 95');
+    assertEqual(analyzers.reconcileWmoCode(3, 0.12, 0, 0, 10, 29, 'freezing_rain', 100), 67, 'Heavy freezing rain -> WMO 67');
+    assertEqual(analyzers.reconcileWmoCode(79, 0.06, 0, 0, 5, 26.5, 'sleet', 100), 79, 'Ice pellets / sleet WMO 79 preserved');
+    assertEqual(analyzers.reconcileWmoCode(0, 0.0, 0.9, 0, 2, 28, 'snow', 100), 75, 'Heavy snow -> WMO 75');
+    assertEqual(analyzers.reconcileWmoCode(0, 0.0, 0.0, 0, 0.3, 40, '', 100), 45, 'Dense fog vis<=0.6 -> WMO 45');
+    assertEqual(analyzers.reconcileWmoCode(0, 0.0, 0.0, 0, 10, 65, '', 85), 3, 'Clear WMO with >=75% sky -> Overcast WMO 3');
+  });
 });

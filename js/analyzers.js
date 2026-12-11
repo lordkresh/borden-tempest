@@ -606,6 +606,7 @@ export function computeAsosMosCalibration({
     const tdAdj = (!bogusClear100Rh && tdObs != null) ? Math.min(tAdj, tdObs + 0.5 * lapseAdj) : null;
     const windObs = convertWindToMph(p.windSpeed?.value, p.windSpeed?.unitCode || 'wmoUnit:km_h-1');
     const gustObs = convertWindToMph(p.windGust?.value, p.windGust?.unitCode || 'wmoUnit:km_h-1');
+    const windDirObs = toFiniteNumber(p.windDirection?.value);
     const visObs = convertVisibilityToMiles(p.visibility?.value, p.visibility?.unitCode || 'wmoUnit:m');
 
     const w = (1 / Math.pow(Math.max(3.0, distMi), 1.5)) * Math.max(0.25, 1.0 - Math.max(0, ageMin) / 100.0);
@@ -621,6 +622,7 @@ export function computeAsosMosCalibration({
       rh: bogusClear100Rh ? null : rh,
       windObs: windObs != null ? Math.max(0, windObs) : null,
       gustObs: gustObs != null ? Math.max(0, gustObs) : null,
+      windDirDeg: windDirObs != null ? (((windDirObs % 360) + 360) % 360) : null,
       visObs: visObs != null ? Math.max(0, visObs) : null,
       weight: w
     });
@@ -646,6 +648,8 @@ export function computeAsosMosCalibration({
       obsTempF: null,
       obsDewpointF: null,
       obsWindMph: null,
+      obsGustMph: null,
+      obsWindDirDeg: null,
       obsVisMi: null,
       rawModelHour0TempF: rawT0 != null ? Number(rawT0.toFixed(1)) : null,
       tempBiasDeltaF: 0,
@@ -672,6 +676,25 @@ export function computeAsosMosCalibration({
   const wSumW = wValid.reduce((a, v) => a + v.weight, 0);
   const obsWindMph = wSumW > 0 ? wValid.reduce((a, v) => a + v.weight * v.windObs, 0) / wSumW : null;
 
+  const gValid = valid.filter((v) => v.gustObs != null);
+  const wSumG = gValid.reduce((a, v) => a + v.weight, 0);
+  const obsGustMph = wSumG > 0 ? gValid.reduce((a, v) => a + v.weight * v.gustObs, 0) / wSumG : null;
+
+  const wdValid = valid.filter((v) => v.windDirDeg != null && Number.isFinite(v.windDirDeg));
+  let obsWindDirDeg = null;
+  if (wdValid.length) {
+    let sx = 0;
+    let cx = 0;
+    for (const v of wdValid) {
+      const rad = (v.windDirDeg * Math.PI) / 180;
+      sx += v.weight * Math.sin(rad);
+      cx += v.weight * Math.cos(rad);
+    }
+    if (Math.hypot(sx, cx) >= 1e-6) {
+      obsWindDirDeg = Math.round((((Math.atan2(sx, cx) * 180) / Math.PI) % 360 + 360) % 360);
+    }
+  }
+
   const tempBiasDeltaF = rawT0 != null ? clampNum(obsTempF - rawT0, -6.0, 6.0) : 0;
   const dewBiasDeltaF = (obsDewpointF != null && rawTd0 != null) ? clampNum(obsDewpointF - rawTd0, -6.0, 6.0) : 0;
   const windBiasDeltaMph = (obsWindMph != null && rawW0 != null) ? clampNum(obsWindMph - rawW0, -8.0, 8.0) : 0;
@@ -693,6 +716,8 @@ export function computeAsosMosCalibration({
     obsTempF: Number(obsTempF.toFixed(1)),
     obsDewpointF: obsDewpointF != null ? Number(obsDewpointF.toFixed(1)) : null,
     obsWindMph: obsWindMph != null ? Number(obsWindMph.toFixed(1)) : null,
+    obsGustMph: obsGustMph != null ? Number(obsGustMph.toFixed(1)) : null,
+    obsWindDirDeg,
     obsVisMi: primary.visObs != null ? Number(primary.visObs.toFixed(1)) : null,
     rawModelHour0TempF: rawT0 != null ? Number(rawT0.toFixed(1)) : null,
     tempBiasDeltaF: Number(tempBiasDeltaF.toFixed(2)),
@@ -719,18 +744,54 @@ export function applyAsosMosDecayAtHour(asosMos, leadHour) {
   };
 }
 
+/** Frontal-aware MOS damping: scales down pre-frontal bias when raw forecast shifts > 12°F across lead 1..12h. */
+export function mosFrontalDamping(rawT0, rawTh, leadHour) {
+  const t0 = toFiniteNumber(rawT0);
+  const th = toFiniteNumber(rawTh);
+  if (t0 == null || th == null || leadHour < 1 || leadHour > 12) return 1.0;
+  const swing = Math.abs(th - t0);
+  if (swing <= 12.0) return 1.0;
+  return clampNum(1.0 - (swing - 12.0) / 16.0, 0.35, 1.0);
+}
+
+/** Ensures representative WMO code matches verified consensus hazards (thunder, snow, freezing rain, fog, heavy rain). */
+export function reconcileWmoCode(rawWmo, qpfIn = 0, snowAloftIn = 0, thunderPct = 0, visMi = 10, tempF = 50, nwsTokens = '', skyPct = 0) {
+  const wmo = Math.trunc(toFiniteNumber(rawWmo) ?? 0);
+  const tok = String(nwsTokens || '').toLowerCase();
+  if (thunderPct >= 45 || wmo >= 95 || tok.includes('thunder')) {
+    return (snowAloftIn >= 0.1 || wmo === 96 || wmo === 99) ? Math.max(95, wmo) : 95;
+  }
+  if (tok.includes('freezing_rain') || tok.includes('freezing_drizzle') || wmo === 66 || wmo === 67) {
+    return qpfIn >= 0.08 ? 67 : 66;
+  }
+  if (wmo === 79 || tok.includes('sleet') || tok.includes('ice_pellets')) {
+    return 79;
+  }
+  if (snowAloftIn >= 0.3 || tok.includes('snow')) {
+    return snowAloftIn >= 0.8 ? 75 : (snowAloftIn >= 0.2 ? 73 : 71);
+  }
+  if (qpfIn >= 0.15) return tempF <= 31.5 ? 67 : 65;
+  if (qpfIn >= 0.04) return tempF <= 31.5 ? 66 : 63;
+  if (visMi <= 0.6) return tempF <= 32.0 ? 48 : 45;
+  if (wmo === 0 && skyPct >= 75) return 3;
+  if (wmo === 0 && skyPct >= 45) return 2;
+  return wmo;
+}
+
 const ENSEMBLE_MODEL_SPECS = [
   { key: 'HRRR', name: 'HRRR', resolution: '3 km', suffixes: ['ncep_hrrr_conus', 'gfs_hrrr'] },
   { key: 'NBM', name: 'NBM', resolution: '2.5 km', suffixes: ['ncep_nbm_conus'] },
-  { key: 'ECMWF', name: 'ECMWF', resolution: '0.25°', suffixes: ['ecmwf_ifs025'] },
+  { key: 'ECMWF', name: 'ECMWF', resolution: '0.25° IFS', suffixes: ['ecmwf_ifs025'] },
+  { key: 'AIFS', name: 'AIFS', resolution: '0.25° AI', suffixes: ['ecmwf_aifs025_single'] },
+  { key: 'ICON', name: 'ICON', resolution: '11 km ICON', suffixes: ['icon_global'] },
   { key: 'GFS', name: 'GFS', resolution: '0.25°', suffixes: ['gfs_global', 'gfs_seamless'] }
 ];
 
 function horizonWeightsForHour(h) {
-  if (h <= 6) return { NWS: 0.25, HRRR: 0.35, NBM: 0.25, ECMWF: 0.10, GFS: 0.05 };
-  if (h <= 18) return { NWS: 0.28, HRRR: 0.27, NBM: 0.25, ECMWF: 0.13, GFS: 0.07 };
-  if (h <= 48) return { NWS: 0.30, HRRR: 0.15, NBM: 0.25, ECMWF: 0.20, GFS: 0.10 };
-  return { NWS: 0.25, HRRR: 0.00, NBM: 0.30, ECMWF: 0.30, GFS: 0.15 };
+  if (h <= 6) return { NWS: 0.22, HRRR: 0.28, NBM: 0.20, ECMWF: 0.07, GFS: 0.04, AIFS: 0.12, ICON: 0.07 };
+  if (h <= 18) return { NWS: 0.23, HRRR: 0.20, NBM: 0.20, ECMWF: 0.10, GFS: 0.05, AIFS: 0.15, ICON: 0.07 };
+  if (h <= 48) return { NWS: 0.24, HRRR: 0.10, NBM: 0.20, ECMWF: 0.14, GFS: 0.05, AIFS: 0.19, ICON: 0.08 };
+  return { NWS: 0.20, HRRR: 0.00, NBM: 0.24, ECMWF: 0.18, GFS: 0.06, AIFS: 0.24, ICON: 0.08 };
 }
 
 function weightedMeanBySource(sourceMap, weights) {
@@ -765,6 +826,8 @@ function hasAnyEnsembleModelSuffix(hourly) {
     k.endsWith('_ncep_hrrr_conus') ||
     k.endsWith('_ncep_nbm_conus') ||
     k.endsWith('_ecmwf_ifs025') ||
+    k.endsWith('_ecmwf_aifs025_single') ||
+    k.endsWith('_icon_global') ||
     k.endsWith('_gfs_global') ||
     k.endsWith('_gfs_hrrr')
   );
@@ -855,13 +918,18 @@ export function buildMultiModelConsensus({
     minTemp72hF: Infinity,
     snow72hIn: 0,
     ice72hIn: 0,
-    validCount: 0
+    validCount: 0,
+    validHours48: 0
   });
   if (hasNwsGrid) modelStats.NWS = initStat('NWS', '2.5 km WFO');
   for (const spec of activeOmSpecs) modelStats[spec.name] = initStat(spec.name, spec.resolution);
 
   // Pass 1: compute raw multi-model weighted hourly series + per-model stats
   const rawSlots = [];
+  const tMapsByHour = [];
+  const tdMapsByHour = [];
+  const wMapsByHour = [];
+  const gMapsByHour = [];
   let hourlyTempSpreadSum = 0;
   let hourlyTempSpreadCount = 0;
 
@@ -903,6 +971,7 @@ export function buildMultiModelConsensus({
         st.validCount++;
         if (nwsTempVal < st.minTemp72hF) st.minTemp72hF = nwsTempVal;
         if (h < 48) {
+          st.validHours48++;
           if (nwsTempVal < st.minTemp48hF) st.minTemp48hF = nwsTempVal;
           if (nwsTempVal > st.maxTemp48hF) st.maxTemp48hF = nwsTempVal;
         }
@@ -957,6 +1026,7 @@ export function buildMultiModelConsensus({
         st.validCount++;
         if (tVal < st.minTemp72hF) st.minTemp72hF = tVal;
         if (h < 48) {
+          st.validHours48++;
           if (tVal < st.minTemp48hF) st.minTemp48hF = tVal;
           if (tVal > st.maxTemp48hF) st.maxTemp48hF = tVal;
         }
@@ -1007,14 +1077,21 @@ export function buildMultiModelConsensus({
     const rawAppF = weightedMeanBySource(appMap, weights);
     const thunderProbPct = nws?.thunderProbPct ?? 0;
 
-    // Representative WMO code (HRRR -> NBM -> ECMWF -> GFS -> fallback)
+    // Representative WMO code (HRRR -> NBM -> ECMWF -> AIFS -> ICON -> GFS -> fallback)
     const wmoCode = Math.trunc(
-      getEnsembleSeriesValue(hourly, units, 'weather_code', ['ncep_hrrr_conus', 'ncep_nbm_conus', 'ecmwf_ifs025', 'gfs_global', ''], i)
+      getEnsembleSeriesValue(hourly, units, 'weather_code', ['ncep_hrrr_conus', 'ncep_nbm_conus', 'ecmwf_ifs025', 'ecmwf_aifs025_single', 'icon_global', 'gfs_global', ''], i)
       ?? toFiniteNumber(fallbackHourly.weather_code?.[fi])
       ?? 0
     );
-    const isDayVal = getEnsembleSeriesValue(hourly, units, 'is_day', ['ncep_hrrr_conus', 'ecmwf_ifs025', 'gfs_global', ''], i)
+    const isDayVal = getEnsembleSeriesValue(hourly, units, 'is_day', ['ncep_hrrr_conus', 'ecmwf_ifs025', 'ecmwf_aifs025_single', 'icon_global', 'gfs_global', ''], i)
       ?? toFiniteNumber(fallbackHourly.is_day?.[fi]);
+
+    if (h <= 18) {
+      tMapsByHour[h] = tMap;
+      tdMapsByHour[h] = tdMap;
+      wMapsByHour[h] = windMap;
+      gMapsByHour[h] = gustMap;
+    }
 
     rawSlots.push({
       leadHour: h,
@@ -1052,15 +1129,53 @@ export function buildMultiModelConsensus({
     nowMs: refNowMs
   });
 
-  // Step 3: Apply exponential MOS decay (Hours 0–12) & recompute RH, Tw, Feels-Like
+  // Step 2b: Live Hour-0 ASOS-Verified Bayesian Model Reweighting (Hours 1..18)
+  if (asosMos.mosApplied && asosMos.obsTempF != null && Number.isFinite(asosMos.obsTempF)) {
+    const t0Map = tMapsByHour[0] || {};
+    const modelSkill = {};
+    for (const [mKey, tVal] of Object.entries(t0Map)) {
+      const n = toFiniteNumber(tVal);
+      if (n != null) {
+        const err = Math.abs(n - asosMos.obsTempF);
+        modelSkill[mKey] = Math.max(0.30, 1.0 / (1.0 + (err / 3.5) * (err / 3.5)));
+      }
+    }
+    const adaptEnd = Math.min(rawSlots.length, 19);
+    for (let h = 1; h < adaptEnd; h++) {
+      const baseW = horizonWeightsForHour(h);
+      const alpha = Math.exp(-h / 8.0);
+      const adaptW = {};
+      for (const [mKey, bw] of Object.entries(baseW)) {
+        const skill = modelSkill[mKey] ?? 1.0;
+        adaptW[mKey] = bw * (1.0 - alpha + alpha * skill);
+      }
+      const tRe = weightedMeanBySource(tMapsByHour[h] || {}, adaptW);
+      const tdRe = weightedMeanBySource(tdMapsByHour[h] || {}, adaptW);
+      const wRe = weightedMeanBySource(wMapsByHour[h] || {}, adaptW);
+      const gRe = weightedMeanBySource(gMapsByHour[h] || {}, adaptW);
+      if (tRe != null) rawSlots[h].rawTempF = tRe;
+      if (tdRe != null) rawSlots[h].rawDewF = tdRe;
+      if (wRe != null) rawSlots[h].rawWindMph = wRe;
+      if (gRe != null) rawSlots[h].rawGustMph = Math.max(rawSlots[h].rawWindMph ?? 0, gRe);
+    }
+  }
+
+  // Step 3: Apply frontal-aware exponential MOS decay (Hours 0–12) & recompute RH, Tw, Feels-Like, WMO
   const consensusHourly = rawSlots.map((slot) => {
-    const { dTempF, dDewF, dWindMph } = applyAsosMosDecayAtHour(asosMos, slot.leadHour);
+    const { dTempF: dTRaw, dDewF: dTdRaw, dWindMph: dWRaw } = applyAsosMosDecayAtHour(asosMos, slot.leadHour);
+    const damp = mosFrontalDamping(h0.rawTempF, slot.rawTempF, slot.leadHour);
+    const dTempF = dTRaw * damp;
+    const dDewF = dTdRaw * damp;
+    const dWindMph = dWRaw * damp;
     const tempF = slot.rawTempF != null ? (slot.rawTempF + dTempF) : null;
     const dewpointF = slot.rawDewF != null
       ? (tempF != null ? Math.min(tempF, slot.rawDewF + dDewF) : (slot.rawDewF + dDewF))
       : null;
     const windMph = Math.max(0, slot.rawWindMph + dWindMph);
-    const gustMph = Math.max(windMph, slot.rawGustMph + dWindMph);
+    let gustMph = Math.max(windMph, slot.rawGustMph + dWindMph);
+    if (slot.leadHour === 0 && asosMos.mosApplied && asosMos.obsGustMph != null) {
+      gustMph = Math.max(gustMph, asosMos.obsGustMph);
+    }
     const rhPct = (tempF != null && dewpointF != null) ? Math.round(deriveRhFromTempDewF(tempF, dewpointF)) : 70;
     const wetBulbF = tempF != null ? computeWetBulbF(tempF, rhPct) : null;
 
@@ -1074,6 +1189,23 @@ export function buildMultiModelConsensus({
     const visMi = slot.leadHour === 0 && asosMos.obsVisMi != null
       ? Math.min(asosMos.obsVisMi, slot.visibilityMi)
       : slot.visibilityMi;
+
+    const nwsTok = [
+      slot.nwsGridSlot?.hasSnowWx ? 'snow' : '',
+      slot.nwsGridSlot?.hasFreezingRainWx ? 'freezing_rain' : '',
+      slot.nwsGridSlot?.hasSleetWx ? 'sleet' : '',
+      slot.nwsGridSlot?.hasRainWx ? 'rain' : ''
+    ].filter(Boolean).join(',');
+    const reconciledWmo = reconcileWmoCode(
+      slot.wmoCode,
+      slot.rawQpfIn,
+      slot.snowAloftIn,
+      slot.thunderProbPct,
+      visMi,
+      tempF ?? 50,
+      nwsTok,
+      slot.skyCoverPct ?? 0
+    );
 
     return {
       leadHour: slot.leadHour,
@@ -1093,7 +1225,7 @@ export function buildMultiModelConsensus({
       skyCoverPct: slot.skyCoverPct,
       visibilityMi: Number(visMi.toFixed(1)),
       thunderProbPct: slot.thunderProbPct,
-      wmoCode: slot.wmoCode,
+      wmoCode: reconciledWmo,
       isDay: slot.isDay,
       mosDeltaAppliedF: Number(dTempF.toFixed(2)),
       modelTempSpreadF: slot.modelTempSpreadF,
@@ -1115,19 +1247,23 @@ export function buildMultiModelConsensus({
       peakGust48hMph: Math.round(st.peakGust48hMph),
       minTemp72hF: Number.isFinite(st.minTemp72hF) ? Number(st.minTemp72hF.toFixed(1)) : null,
       snow72hIn: Number(st.snow72hIn.toFixed(1)),
-      ice72hIn: Number(st.ice72hIn.toFixed(2))
+      ice72hIn: Number(st.ice72hIn.toFixed(2)),
+      validHours48: st.validHours48
     }));
 
+  const fullHorizonModels = perModelSummary.filter((m) => (m.validHours48 ?? 0) >= 42);
+  const spreadSummaries = fullHorizonModels.length >= 2 ? fullHorizonModels : perModelSummary;
+
   const avgHourlyTempSpreadF = hourlyTempSpreadCount > 0 ? (hourlyTempSpreadSum / hourlyTempSpreadCount) : 0;
-  const minTemps48 = perModelSummary.map((m) => m.minTemp48hF).filter((v) => v != null);
+  const minTemps48 = spreadSummaries.map((m) => m.minTemp48hF).filter((v) => v != null);
   const minTempSpreadF = minTemps48.length >= 2 ? (Math.max(...minTemps48) - Math.min(...minTemps48)) : 0;
   const sigmaT = 0.6 * avgHourlyTempSpreadF + 0.4 * minTempSpreadF;
 
-  const qpfs48 = perModelSummary.map((m) => m.qpf48hIn);
+  const qpfs48 = spreadSummaries.map((m) => m.qpf48hIn);
   const qpfSpreadIn = qpfs48.length >= 2 ? (Math.max(...qpfs48) - Math.min(...qpfs48)) : 0;
-  const snows48 = perModelSummary.map((m) => m.snow48hIn);
+  const snows48 = spreadSummaries.map((m) => m.snow48hIn);
   const snowSpreadIn = snows48.length >= 2 ? (Math.max(...snows48) - Math.min(...snows48)) : 0;
-  const gusts48 = perModelSummary.map((m) => m.peakGust48hMph);
+  const gusts48 = spreadSummaries.map((m) => m.peakGust48hMph);
   const windSpreadMph = gusts48.length >= 2 ? (Math.max(...gusts48) - Math.min(...gusts48)) : 0;
 
   const nwsSum = perModelSummary.find((m) => m.name === 'NWS');
@@ -1261,18 +1397,35 @@ export function resolveCurrentConditions(nwsBundle, openMeteo, nowMs = Date.now(
       ? Math.round(0.65 * asosMos.obsDewpointF + 0.35 * h0.dewpointF)
       : (h0.dewpointF != null ? Math.round(h0.dewpointF) : null);
     const windMph = Math.round(Math.max(0, asosMos?.obsWindMph ?? h0.windMph ?? 0));
-    const obsGustMph = convertWindToMph(primaryObs?.props?.windGust?.value, primaryObs?.props?.windGust?.unitCode || 'wmoUnit:km_h-1');
+    const primaryObsGustMph = convertWindToMph(primaryObs?.props?.windGust?.value, primaryObs?.props?.windGust?.unitCode || 'wmoUnit:km_h-1');
+    const obsGustMph = asosMos?.obsGustMph ?? primaryObsGustMph;
     const gustMph = obsGustMph != null ? Math.round(Math.max(windMph, obsGustMph)) : (h0.gustMph != null ? Math.round(h0.gustMph) : null);
 
-    const windDir = toFiniteNumber(primaryObs?.props?.windDirection?.value)
-      ?? getEnsembleSeriesValue(hourly, hourlyUnits, 'wind_direction_10m', ['ncep_hrrr_conus', 'ncep_nbm_conus', 'ecmwf_ifs025', 'gfs_global', ''], idx)
-      ?? toFiniteNumber(cur.wind_direction_10m)
-      ?? null;
+    const windDirSuffixes = ['ncep_hrrr_conus', 'ncep_nbm_conus', 'ecmwf_ifs025', 'ecmwf_aifs025_single', 'icon_global', 'gfs_global', ''];
+    const windDir = (asosMos?.mosApplied && asosMos?.obsWindDirDeg != null)
+      ? asosMos.obsWindDirDeg
+      : (toFiniteNumber(primaryObs?.props?.windDirection?.value)
+        ?? getEnsembleSeriesValue(hourly, hourlyUnits, 'wind_direction_10m', windDirSuffixes, idx)
+        ?? toFiniteNumber(cur.wind_direction_10m)
+        ?? null);
 
-    const pHpaEns = getEnsembleSeriesValue(hourly, hourlyUnits, 'pressure_msl', ['ncep_hrrr_conus', 'ecmwf_ifs025', 'gfs_global', ''], idx, convertPressureToHpa, 'hPa');
-    const p3hAgoEns = idx >= 3
-      ? getEnsembleSeriesValue(hourly, hourlyUnits, 'pressure_msl', ['ncep_hrrr_conus', 'ecmwf_ifs025', 'gfs_global', ''], idx - 3, convertPressureToHpa, 'hPa')
-      : null;
+    const pMslSuffixes = ['ncep_hrrr_conus', 'ecmwf_ifs025', 'ecmwf_aifs025_single', 'icon_global', 'gfs_global', ''];
+    const readBlendedPressureAt = (targetIdx) => {
+      if (targetIdx < 0) return null;
+      const pVals = [];
+      for (const suf of ['ncep_hrrr_conus', 'ecmwf_ifs025', 'ecmwf_aifs025_single', 'icon_global', 'gfs_global']) {
+        const key = `pressure_msl_${suf}`;
+        const arr = hourly[key];
+        if (Array.isArray(arr) && targetIdx < arr.length && arr[targetIdx] != null) {
+          const v = convertPressureToHpa(arr[targetIdx], hourlyUnits[key] || hourlyUnits.pressure_msl || 'hPa');
+          if (v != null && Number.isFinite(v)) pVals.push(v);
+        }
+      }
+      if (pVals.length) return pVals.reduce((a, b) => a + b, 0) / pVals.length;
+      return getEnsembleSeriesValue(hourly, hourlyUnits, 'pressure_msl', pMslSuffixes, targetIdx, convertPressureToHpa, 'hPa');
+    };
+    const pHpaEns = readBlendedPressureAt(idx);
+    const p3hAgoEns = idx >= 3 ? readBlendedPressureAt(idx - 3) : null;
     const pressureHpa = convertPressureToHpa(primaryObs?.props?.seaLevelPressure?.value, primaryObs?.props?.seaLevelPressure?.unitCode || 'wmoUnit:Pa')
       ?? convertPressureToHpa(primaryObs?.props?.barometricPressure?.value, primaryObs?.props?.barometricPressure?.unitCode || 'wmoUnit:Pa')
       ?? pHpaEns
@@ -1667,11 +1820,54 @@ export function analyzeEnvironment(openMeteo, current = {}, mcdCount = 0, option
 
   const hourly = openMeteo?.hourly || {};
   const hourlyUnits = openMeteo?.hourly_units || {};
-  const soundingSuffixes = hasAnyEnsembleModelSuffix(hourly)
-    ? ['ncep_hrrr_conus', 'gfs_global', 'ecmwf_ifs025', 'ncep_nbm_conus', '']
+  const isEns = hasAnyEnsembleModelSuffix(hourly);
+  const soundingSuffixes = isEns
+    ? ['ncep_hrrr_conus', 'ecmwf_ifs025', 'ecmwf_aifs025_single', 'icon_global', 'gfs_global', 'ncep_nbm_conus', '']
     : [''];
   const getVal = (field, i, conv = (v) => toFiniteNumber(v), defUnit = '') =>
     getEnsembleSeriesValue(hourly, hourlyUnits, field, soundingSuffixes, i, conv, defUnit);
+  const getUpperAirBlended = (field, i, relHr, conv = (v) => toFiniteNumber(v), defUnit = '') => {
+    if (!isEns) return getVal(field, i, conv, defUnit);
+    const globals = ['ecmwf_ifs025', 'ecmwf_aifs025_single', 'icon_global', 'gfs_global'];
+    let gSum = 0;
+    let gCnt = 0;
+    for (const suf of globals) {
+      const v = getEnsembleSeriesValue(hourly, hourlyUnits, field, [suf], i, conv, defUnit);
+      if (v != null && Number.isFinite(v)) {
+        gSum += v;
+        gCnt++;
+      }
+    }
+    const globalMean = gCnt > 0 ? gSum / gCnt : null;
+    const hrrr = getEnsembleSeriesValue(hourly, hourlyUnits, field, ['ncep_hrrr_conus', 'gfs_hrrr'], i, conv, defUnit);
+    if (relHr <= 42 && hrrr != null && Number.isFinite(hrrr)) {
+      return globalMean != null ? (0.65 * hrrr + 0.35 * globalMean) : hrrr;
+    }
+    return globalMean ?? hrrr ?? getVal(field, i, conv, defUnit);
+  };
+  const getBlendedWindDir = (field, i, relHr) => {
+    if (!isEns) return getVal(field, i);
+    if (relHr <= 42) {
+      const hrrr = getEnsembleSeriesValue(hourly, hourlyUnits, field, ['ncep_hrrr_conus', 'gfs_hrrr'], i);
+      if (hrrr != null && Number.isFinite(hrrr)) return hrrr;
+    }
+    let sx = 0;
+    let cx = 0;
+    let cnt = 0;
+    for (const suf of ['ecmwf_ifs025', 'ecmwf_aifs025_single', 'icon_global', 'gfs_global']) {
+      const deg = getEnsembleSeriesValue(hourly, hourlyUnits, field, [suf], i);
+      if (deg != null && Number.isFinite(deg)) {
+        const rad = (deg * Math.PI) / 180;
+        sx += Math.sin(rad);
+        cx += Math.cos(rad);
+        cnt++;
+      }
+    }
+    if (cnt > 0 && Math.hypot(sx, cx) >= 1e-6) {
+      return (((Math.atan2(sx, cx) * 180) / Math.PI) % 360 + 360) % 360;
+    }
+    return getVal(field, i);
+  };
 
   const windUnit = hourlyUnits.wind_speed_10m || hourlyUnits.wind_speed_10m_ncep_hrrr_conus || hourlyUnits.wind_speed_500hPa || 'mp/h';
   const gustUnit = hourlyUnits.wind_gusts_10m || hourlyUnits.wind_gusts_10m_ncep_hrrr_conus || windUnit;
@@ -1706,30 +1902,32 @@ export function analyzeEnvironment(openMeteo, current = {}, mcdCount = 0, option
       ?? mphToKt(toFiniteNumber(safeCurrent.windMph) ?? 0)
       ?? 0
     );
-    const d10 = getVal('wind_direction_10m', safeIdx) ?? toFiniteNumber(safeCurrent.windDirDeg) ?? 0;
+    const d10 = getBlendedWindDir('wind_direction_10m', safeIdx, relHr) ?? toFiniteNumber(safeCurrent.windDirDeg) ?? 0;
     const gustMph = Math.max(
       0,
       consSlot?.gustMph ?? getVal('wind_gusts_10m', safeIdx, convertWindToMph, gustUnit) ?? toFiniteNumber(safeCurrent.gustMph) ?? ktToMph(w10) ?? 0
     );
 
-    const w850 = Math.max(0, getVal('wind_speed_850hPa', safeIdx, convertWindToKt, windUnit) ?? w10);
-    const d850 = getVal('wind_direction_850hPa', safeIdx) ?? d10;
+    const w850Raw = getUpperAirBlended('wind_speed_850hPa', safeIdx, relHr, convertWindToKt, windUnit);
+    const w850 = Math.max(0, w850Raw ?? w10);
+    const d850 = getBlendedWindDir('wind_direction_850hPa', safeIdx, relHr) ?? d10;
 
-    const w500 = Math.max(0, getVal('wind_speed_500hPa', safeIdx, convertWindToKt, windUnit) ?? w850);
-    const d500 = getVal('wind_direction_500hPa', safeIdx) ?? d850;
+    const w500Raw = getUpperAirBlended('wind_speed_500hPa', safeIdx, relHr, convertWindToKt, windUnit);
+    const w500 = Math.max(0, w500Raw ?? w850);
+    const d500 = getBlendedWindDir('wind_direction_500hPa', safeIdx, relHr) ?? d850;
 
     const [u0, v0] = windComponentsKt(w10, d10);
     const [u850, v850] = windComponentsKt(w850, d850);
     const [u500, v500] = windComponentsKt(w500, d500);
 
-    const w925Val = getVal('wind_speed_925hPa', safeIdx, convertWindToKt, windUnit);
-    const d925Val = getVal('wind_direction_925hPa', safeIdx);
+    const w925Val = getUpperAirBlended('wind_speed_925hPa', safeIdx, relHr, convertWindToKt, windUnit);
+    const d925Val = getBlendedWindDir('wind_direction_925hPa', safeIdx, relHr);
     const [u925, v925] = (w925Val != null && d925Val != null)
       ? windComponentsKt(Math.max(0, w925Val), d925Val)
       : [(u0 + u850) * 0.5, (v0 + v850) * 0.5];
 
-    const w700Val = getVal('wind_speed_700hPa', safeIdx, convertWindToKt, windUnit);
-    const d700Val = getVal('wind_direction_700hPa', safeIdx);
+    const w700Val = getUpperAirBlended('wind_speed_700hPa', safeIdx, relHr, convertWindToKt, windUnit);
+    const d700Val = getBlendedWindDir('wind_direction_700hPa', safeIdx, relHr);
     const [u700, v700] = (w700Val != null && d700Val != null)
       ? windComponentsKt(Math.max(0, w700Val), d700Val)
       : [(u850 + u500) * 0.5, (v850 + v500) * 0.5];
@@ -2900,6 +3098,8 @@ export function analyzeWinterModels(winterModels, nwsSnow72h = null, nwsIce72h =
     { name: 'HRRR', suffixes: ['ncep_hrrr_conus', 'gfs_hrrr'] },
     { name: 'NBM', suffixes: ['ncep_nbm_conus'] },
     { name: 'ECMWF', suffixes: ['ecmwf_ifs025'] },
+    { name: 'AIFS', suffixes: ['ecmwf_aifs025_single'] },
+    { name: 'ICON', suffixes: ['icon_global'] },
     { name: 'GFS', suffixes: ['gfs_global', 'gfs_seamless'] }
   ];
   const estimates = [];
@@ -3028,8 +3228,16 @@ export function analyzeWinterSuite(
   const dewUnit = hourlyUnits.dew_point_2m || tempUnit;
   const wetUnit = hourlyUnits.wet_bulb_temperature_2m || tempUnit;
   const appUnit = hourlyUnits.apparent_temperature || tempUnit;
-  const soil0Unit = ensUnits.soil_temperature_0cm_ecmwf_ifs025 || hourlyUnits.soil_temperature_0cm || tempUnit;
-  const soil6Unit = ensUnits.soil_temperature_6cm_ecmwf_ifs025 || hourlyUnits.soil_temperature_6cm || tempUnit;
+  const soil0Unit = ensUnits.soil_temperature_0cm_ecmwf_ifs025
+    || ensUnits.soil_temperature_0cm_ecmwf_aifs025_single
+    || ensUnits.soil_temperature_0cm_icon_global
+    || hourlyUnits.soil_temperature_0cm
+    || tempUnit;
+  const soil6Unit = ensUnits.soil_temperature_6cm_ecmwf_ifs025
+    || ensUnits.soil_temperature_6cm_ecmwf_aifs025_single
+    || ensUnits.soil_temperature_6cm_icon_global
+    || hourlyUnits.soil_temperature_6cm
+    || tempUnit;
   const precipUnit = hourlyUnits.precipitation || 'inch';
   const snowUnit = hourlyUnits.snowfall || 'inch';
   const snowDepthUnit = ensUnits.snow_depth_ncep_hrrr_conus || hourlyUnits.snow_depth || 'ft';
@@ -3043,32 +3251,39 @@ export function analyzeWinterSuite(
   const ensOffsetSec = ensemblePayload?.utc_offset_seconds ?? offsetSec;
   const ensStartIdx = ensTimes.length ? findWinterStartHourIndex(ensTimes, refNowMs, ensOffsetSec) : 0;
 
-  // Helpers enforcing Spec §2.2 & §7.1 null-safe model extraction
+  // Helpers enforcing Spec §2.2 & §7.1 null-safe 3-model soil & multi-model aloft extraction
   const readSoil0 = (relHr) => {
     const ei = ensStartIdx + relHr;
     const oi = idx + relHr;
-    return getEnsembleSeriesValue(ensHourly, ensUnits, 'soil_temperature_0cm', ['ecmwf_ifs025', ''], ei, convertTempToF, soil0Unit)
+    return getEnsembleSeriesValue(ensHourly, ensUnits, 'soil_temperature_0cm', ['ecmwf_ifs025', 'ecmwf_aifs025_single', 'icon_global', ''], ei, convertTempToF, soil0Unit)
       ?? convertTempToF(hourly.soil_temperature_0cm?.[oi], soil0Unit);
   };
   const readSoil6 = (relHr) => {
     const ei = ensStartIdx + relHr;
     const oi = idx + relHr;
-    return getEnsembleSeriesValue(ensHourly, ensUnits, 'soil_temperature_6cm', ['ecmwf_ifs025', ''], ei, convertTempToF, soil6Unit)
+    return getEnsembleSeriesValue(ensHourly, ensUnits, 'soil_temperature_6cm', ['ecmwf_ifs025', 'ecmwf_aifs025_single', 'icon_global', ''], ei, convertTempToF, soil6Unit)
       ?? convertTempToF(hourly.soil_temperature_6cm?.[oi], soil6Unit);
   };
   const readAloftTemp = (field, relHr) => {
     const ei = ensStartIdx + relHr;
     const oi = idx + relHr;
     if (isEns) {
-      if (relHr <= 42) {
-        const hrrr = getEnsembleSeriesValue(ensHourly, ensUnits, field, ['ncep_hrrr_conus'], ei, convertTempToF, tempUnit);
-        if (hrrr != null) return hrrr;
+      let gSum = 0;
+      let gCnt = 0;
+      for (const suf of ['ecmwf_ifs025', 'ecmwf_aifs025_single', 'icon_global', 'gfs_global', 'gfs_seamless']) {
+        const v = getEnsembleSeriesValue(ensHourly, ensUnits, field, [suf], ei, convertTempToF, tempUnit);
+        if (v != null && Number.isFinite(v)) {
+          gSum += v;
+          gCnt++;
+        }
       }
-      const ec = getEnsembleSeriesValue(ensHourly, ensUnits, field, ['ecmwf_ifs025'], ei, convertTempToF, tempUnit);
-      const gf = getEnsembleSeriesValue(ensHourly, ensUnits, field, ['gfs_global', 'gfs_seamless'], ei, convertTempToF, tempUnit);
-      if (ec != null && gf != null) return (ec + gf) / 2;
-      if (ec != null) return ec;
-      if (gf != null) return gf;
+      const globalMean = gCnt > 0 ? gSum / gCnt : null;
+      const hrrr = getEnsembleSeriesValue(ensHourly, ensUnits, field, ['ncep_hrrr_conus'], ei, convertTempToF, tempUnit);
+      if (relHr <= 42 && hrrr != null) {
+        return globalMean != null ? (0.65 * hrrr + 0.35 * globalMean) : hrrr;
+      }
+      if (globalMean != null) return globalMean;
+      if (hrrr != null) return hrrr;
     }
     return convertTempToF(hourly[field]?.[oi], hourlyUnits[field] || tempUnit);
   };
@@ -3077,8 +3292,8 @@ export function analyzeWinterSuite(
     const oi = idx + relHr;
     if (isEns) {
       const order = relHr <= 42
-        ? ['ncep_hrrr_conus', 'ecmwf_ifs025', 'gfs_global', 'ncep_nbm_conus']
-        : ['ecmwf_ifs025', 'gfs_global', 'ncep_hrrr_conus', 'ncep_nbm_conus'];
+        ? ['ncep_hrrr_conus', 'ecmwf_ifs025', 'ecmwf_aifs025_single', 'icon_global', 'gfs_global', 'ncep_nbm_conus']
+        : ['ecmwf_ifs025', 'ecmwf_aifs025_single', 'icon_global', 'gfs_global', 'ncep_hrrr_conus', 'ncep_nbm_conus'];
       const v = getEnsembleSeriesValue(ensHourly, ensUnits, 'shortwave_radiation', order, ei);
       if (v != null) return Math.max(0, v);
     }
@@ -3088,7 +3303,7 @@ export function analyzeWinterSuite(
     const ei = ensStartIdx + relHr;
     const oi = idx + relHr;
     const raw = isEns
-      ? getEnsembleSeriesValue(ensHourly, ensUnits, 'freezing_level_height', ['ncep_hrrr_conus', 'gfs_global', ''], ei)
+      ? getEnsembleSeriesValue(ensHourly, ensUnits, 'freezing_level_height', ['ncep_hrrr_conus', 'gfs_global', 'ecmwf_ifs025', 'icon_global', ''], ei)
       : toFiniteNumber(hourly.freezing_level_height?.[oi]);
     if (raw == null) return null;
     const isMeters = frzUnit === 'm' || frzUnit === 'meter' || frzUnit === 'meters';
@@ -3115,7 +3330,7 @@ export function analyzeWinterSuite(
   for (let relHr = 0; relHr < Math.min(24, horizonCount); relHr++) {
     const tVal = consensus?.hourly?.[relHr]?.tempF
       ?? convertTempToF(hourly.temperature_2m?.[idx + relHr], tempUnit)
-      ?? getEnsembleSeriesValue(ensHourly, ensUnits, 'temperature_2m', ['ncep_hrrr_conus', 'ncep_nbm_conus', 'ecmwf_ifs025', 'gfs_global'], ensStartIdx + relHr, convertTempToF, tempUnit);
+      ?? getEnsembleSeriesValue(ensHourly, ensUnits, 'temperature_2m', ['ncep_hrrr_conus', 'ncep_nbm_conus', 'ecmwf_ifs025', 'ecmwf_aifs025_single', 'icon_global', 'gfs_global'], ensStartIdx + relHr, convertTempToF, tempUnit);
     if (tVal != null && Number.isFinite(tVal)) next24Temps.push(tVal);
   }
   const hoursBelowFreezingNext24h = next24Temps.filter((t) => t <= 32).length;
@@ -3184,7 +3399,7 @@ export function analyzeWinterSuite(
     const nwsSlot = consSlot?.nwsGridSlot || null;
     const slotMs = consSlot?.epochMs ?? parseUtcTimestampMs(times[i], offsetOpts) ?? (refNowMs + relHr * 3600000);
 
-    const ensOrder = ['ncep_hrrr_conus', 'ncep_nbm_conus', 'ecmwf_ifs025', 'gfs_global', ''];
+    const ensOrder = ['ncep_hrrr_conus', 'ncep_nbm_conus', 'ecmwf_ifs025', 'ecmwf_aifs025_single', 'icon_global', 'gfs_global', ''];
     const t2m = consSlot?.tempF
       ?? convertTempToF(hourly.temperature_2m?.[i], tempUnit)
       ?? getEnsembleSeriesValue(ensHourly, ensUnits, 'temperature_2m', ensOrder, ei, convertTempToF, tempUnit)
@@ -3234,7 +3449,7 @@ export function analyzeWinterSuite(
     const swRad = readSwRad(relHr);
     const isDayVal = consSlot?.isDay != null
       ? (consSlot.isDay ? 1 : 0)
-      : (getEnsembleSeriesValue(ensHourly, ensUnits, 'is_day', ['ncep_hrrr_conus', 'ecmwf_ifs025', 'gfs_global', ''], ei) ?? toFiniteNumber(hourly.is_day?.[i]));
+      : (getEnsembleSeriesValue(ensHourly, ensUnits, 'is_day', ['ncep_hrrr_conus', 'ecmwf_ifs025', 'ecmwf_aifs025_single', 'icon_global', 'gfs_global', ''], ei) ?? toFiniteNumber(hourly.is_day?.[i]));
     const isDay = isDayVal != null ? isDayVal >= 0.5 : swRad >= 15;
     const slotWmo = Math.trunc(
       consSlot?.wmoCode
@@ -3399,7 +3614,7 @@ export function analyzeWinterSuite(
     omIce72 += iceIn;
 
     const sdVal = isEns
-      ? getEnsembleSeriesValue(ensHourly, ensUnits, 'snow_depth', ['ncep_hrrr_conus', 'ecmwf_ifs025', 'gfs_global', ''], ei)
+      ? getEnsembleSeriesValue(ensHourly, ensUnits, 'snow_depth', ['ncep_hrrr_conus', 'ecmwf_ifs025', 'ecmwf_aifs025_single', 'icon_global', 'gfs_global', ''], ei)
       : toFiniteNumber(hourly.snow_depth?.[i]);
     if (sdVal != null && sdVal > 0) {
       const sdU = normalizeUnitCode(snowDepthUnit);

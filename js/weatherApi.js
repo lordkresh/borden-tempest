@@ -15,7 +15,8 @@ const WPC_ERO_URL = 'https://mapservices.weather.noaa.gov/vector/rest/services/h
 const WPC_WSSI_BASE = 'https://mapservices.weather.noaa.gov/vector/rest/services/outlooks/wpc_wssi/MapServer';
 const SPC_DAY1_FALLBACK_URL = 'https://www.spc.noaa.gov/products/outlook/day1otlk_cat.nolyr.geojson';
 
-export const OPEN_METEO_ENSEMBLE_MODELS = 'ncep_hrrr_conus,ncep_nbm_conus,ecmwf_ifs025,gfs_global';
+export const OPEN_METEO_ENSEMBLE_MODELS = 'ncep_hrrr_conus,ncep_nbm_conus,ecmwf_ifs025,ecmwf_aifs025_single,icon_global,gfs_global';
+export const OPEN_METEO_ENSEMBLE_FALLBACK_MODELS = 'ncep_hrrr_conus,ncep_nbm_conus,ecmwf_ifs025,gfs_global';
 export const OPEN_METEO_ENSEMBLE_HOURLY_FIELDS = [
   'temperature_2m',
   'dew_point_2m',
@@ -1724,26 +1725,73 @@ export async function fetchNwsPointBundle(lat, lon, force = false, options = {})
       : Promise.resolve(null)
   ]);
 
-  // Multi-station consensus: query up to 4 closest ASOS/AWOS stations in parallel
+function selectBestNwsObservationProps(payload, nowMs = Date.now()) {
+  if (!payload || typeof payload !== 'object') return null;
+  if (!Array.isArray(payload.features) || payload.features.length === 0) {
+    return payload.properties || null;
+  }
+  const refMs = Number.isFinite(nowMs) ? nowMs : Date.now();
+  let newestDesc = '';
+  for (const f of payload.features) {
+    const d = String(f?.properties?.textDescription || '').trim();
+    if (d) {
+      newestDesc = d;
+      break;
+    }
+  }
+  for (const f of payload.features) {
+    const p = f?.properties || null;
+    if (!p) continue;
+    const tsMs = parseUtcTimestampMs(p.timestamp);
+    const ageMin = tsMs != null ? (refMs - tsMs) / 60000 : 999;
+    const tVal = p.temperature?.value;
+    if (ageMin <= 90 && ageMin >= -15 && tVal != null && Number.isFinite(Number(tVal))) {
+      if (!String(p.textDescription || '').trim() && newestDesc) {
+        return { ...p, textDescription: newestDesc };
+      }
+      return p;
+    }
+  }
+  return payload.features[0]?.properties || null;
+}
+
+  // Multi-station consensus: query up to 6 closest ASOS/AWOS stations in parallel via recent feed
   const stationsPayload = stationsRes.status === 'fulfilled' ? stationsRes.value?.data : null;
   const stationsFromCache = stationsRes.status === 'fulfilled' ? Boolean(stationsRes.value?.fromCache) : true;
   const stationFeatures = Array.isArray(stationsPayload?.features)
-    ? stationsPayload.features.slice(0, 4)
+    ? stationsPayload.features.slice(0, 6)
     : [];
+  const obsRefMs = Number.isFinite(options.nowMs) ? options.nowMs : Date.now();
 
   const obsResults = await Promise.allSettled(
     stationFeatures.map(async (sf) => {
       const sid = sf?.properties?.stationIdentifier;
       if (!sid) return null;
-      const obs = await runFetch(`nws_obs:${sid}`, () =>
-        fetchJson(
-          `${NWS_BASE}/stations/${encodeURIComponent(sid)}/observations/latest`,
-          { Accept: 'application/geo+json' },
-          options.obsTimeoutMs ?? 7000,
-          fetchOpts
-        )
-      );
-      const obsProps = obs?.properties || null;
+      let obsPayload = null;
+      try {
+        obsPayload = await runFetch(`nws_obs:${sid}`, () =>
+          fetchJson(
+            `${NWS_BASE}/stations/${encodeURIComponent(sid)}/observations?limit=5`,
+            { Accept: 'application/geo+json' },
+            options.obsTimeoutMs ?? 7000,
+            fetchOpts
+          )
+        );
+      } catch {
+        obsPayload = null;
+      }
+      let obsProps = selectBestNwsObservationProps(obsPayload, obsRefMs);
+      if (!obsProps) {
+        const obsLatest = await runFetch(`nws_obs_latest:${sid}`, () =>
+          fetchJson(
+            `${NWS_BASE}/stations/${encodeURIComponent(sid)}/observations/latest`,
+            { Accept: 'application/geo+json' },
+            options.obsTimeoutMs ?? 7000,
+            fetchOpts
+          )
+        );
+        obsProps = selectBestNwsObservationProps(obsLatest, obsRefMs);
+      }
       const obsMs = parseUtcTimestampMs(obsProps?.timestamp);
       const coords = Array.isArray(sf.geometry?.coordinates) && sf.geometry.coordinates.length >= 2
         ? sf.geometry.coordinates
@@ -2192,8 +2240,8 @@ export async function fetchWpcFloodOutlook(force = false, options = {}) {
 }
 
 /**
- * Single-call 4-model Open-Meteo ensemble (HRRR 3km, NBM 2.5km, ECMWF IFS 0.25°, GFS Global 0.25°)
- * with all 41 surface, upper-air, convective, and soil fields (Spec §2.1 & §2.2).
+ * Single-call 6-model Open-Meteo ensemble (HRRR 3km, NBM 2.5km, ECMWF IFS 0.25°, ECMWF AIFS 0.25°, DWD ICON 11km, GFS Global 0.25°)
+ * with graceful 4-model & best_match fallbacks and all surface, upper-air, convective, and soil fields (Spec §2.1 & §2.2).
  */
 export async function fetchOpenMeteoEnsemble(lat, lon, force = false, options = {}) {
   if (typeof force === 'object' && force !== null) {
@@ -2202,25 +2250,28 @@ export async function fetchOpenMeteoEnsemble(lat, lon, force = false, options = 
   } else {
     force = Boolean(force || options?.force);
   }
-  const { lat: rLat, lon: rLon } = assertValidCoords(lat, lon, 'Open-Meteo 4-model ensemble lookup');
+  const { lat: rLat, lon: rLon } = assertValidCoords(lat, lon, 'Open-Meteo 6-model ensemble lookup');
   const qLat = rLat.toFixed(4);
   const qLon = rLon.toFixed(4);
   const timeZone = options.timeZone || DEFAULT_TIME_ZONE;
 
-  const params = new URLSearchParams({
-    latitude: qLat,
-    longitude: qLon,
-    models: OPEN_METEO_ENSEMBLE_MODELS,
-    hourly: OPEN_METEO_ENSEMBLE_HOURLY_FIELDS.join(','),
-    temperature_unit: 'fahrenheit',
-    wind_speed_unit: 'mph',
-    precipitation_unit: 'inch',
-    timezone: 'UTC',
-    past_hours: '6',
-    forecast_days: '5'
-  });
-  const url = `${OPEN_METEO_BASE}?${params.toString()}`;
-  const res = await ttlFetchJsonWithMeta(`om_ens4:${qLat},${qLon}`, url, 5 * 60 * 1000, {
+  const buildUrl = (modelsSlug) => {
+    const params = new URLSearchParams({
+      latitude: qLat,
+      longitude: qLon,
+      ...(modelsSlug ? { models: modelsSlug } : {}),
+      hourly: OPEN_METEO_ENSEMBLE_HOURLY_FIELDS.join(','),
+      temperature_unit: 'fahrenheit',
+      wind_speed_unit: 'mph',
+      precipitation_unit: 'inch',
+      timezone: 'UTC',
+      past_hours: '6',
+      forecast_days: '5'
+    });
+    return `${OPEN_METEO_BASE}?${params.toString()}`;
+  };
+
+  const fetchOpts = {
     timeoutMs: options.timeoutMs ?? 12000,
     force,
     validate: (d) => Boolean(d && typeof d === 'object' && d.hourly && Array.isArray(d.hourly.time)),
@@ -2228,7 +2279,25 @@ export async function fetchOpenMeteoEnsemble(lat, lon, force = false, options = 
     retryBaseDelayMs: options.retryBaseDelayMs ?? DEFAULT_RETRY_BASE_MS,
     fetchImpl: options.fetchImpl ?? null,
     signal: options.signal ?? null
-  });
+  };
+
+  let usedModels = OPEN_METEO_ENSEMBLE_MODELS;
+  let res;
+  try {
+    res = await ttlFetchJsonWithMeta(`om_ens6:${qLat},${qLon}`, buildUrl(OPEN_METEO_ENSEMBLE_MODELS), 5 * 60 * 1000, fetchOpts);
+  } catch (primaryErr) {
+    try {
+      usedModels = OPEN_METEO_ENSEMBLE_FALLBACK_MODELS;
+      res = await ttlFetchJsonWithMeta(`om_ens4:${qLat},${qLon}`, buildUrl(OPEN_METEO_ENSEMBLE_FALLBACK_MODELS), 5 * 60 * 1000, fetchOpts);
+    } catch {
+      try {
+        usedModels = 'best_match';
+        res = await ttlFetchJsonWithMeta(`om_best:${qLat},${qLon}`, buildUrl(null), 5 * 60 * 1000, fetchOpts);
+      } catch {
+        throw primaryErr;
+      }
+    }
+  }
 
   const data = res.data;
   const fetchedAtMs = parseUtcTimestampMs(options.nowMs) ?? res.fetchedAtMs ?? Date.now();
@@ -2268,8 +2337,10 @@ export async function fetchOpenMeteoEnsemble(lat, lon, force = false, options = 
       timeMs
     },
     _meta: {
-      source: 'open-meteo-ensemble-4model',
-      models: OPEN_METEO_ENSEMBLE_MODELS.split(','),
+      source: usedModels === OPEN_METEO_ENSEMBLE_MODELS
+        ? 'open-meteo-ensemble-6model'
+        : (usedModels === 'best_match' ? 'open-meteo-best-match' : 'open-meteo-ensemble-4model'),
+      models: usedModels.split(','),
       fetchedAtMs,
       fetchedAtUtc: new Date(fetchedAtMs).toISOString(),
       fetchedAtCentral: formatCentralTime(fetchedAtMs, timeZone),

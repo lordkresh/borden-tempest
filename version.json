@@ -1,7 +1,7 @@
 {
-  "versionCode": 19,
-  "versionName": "1.8.4",
+  "versionCode": 20,
+  "versionName": "1.9.0",
   "platform": "iOS / Web PWA",
-  "publishedAt": "2026-12-06T22:00:00Z",
-  "releaseNotes": "Tempest v1.8.4 (by J. Borden): Android v1.6.10 Storm Cell & Alert Parity — calibrated range-aware storm cell classification across 150 mi with cross-radar nearest-site rotation veto (suppresses distant-beam rain-shower supercell false alarms), 20-min proactive cell corridor cooldown with TVS/escalation override, and areal Flood Watch exclusion from 60s Storm Watch polling."
+  "publishedAt": "2026-12-11T00:55:00Z",
+  "releaseNotes": "Tempest v1.9.0 (by J. Borden): Android v1.7.0 7-Source Forecasting & ASOS BMA Parity — 6-model Open-Meteo ensemble (HRRR + NBM + ECMWF IFS + ECMWF AIFS 0.25 AI + DWD ICON + GFS) + NWS 2.5km grid; Hour-0 ASOS-verified Bayesian model reweighting across Hours 1-18; recent 5-obs station feed recovery across 6 nearest stations (eliminating missing latest temperature dropouts); frontal-aware MOS damping; full-48h horizon spread filtering; 3-model soil & multi-model upper-air blending; WMO hazard reconciliation; and ASOS gust/vector wind surfacing."
 }

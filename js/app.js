@@ -1076,7 +1076,7 @@ function renderDashboardLoadingSkeleton(locName = 'Locating...') {
   if (!container) return;
   container.innerHTML = `
     <div class="card skeleton-card">
-      <div class="header-status-sub">Syncing hyper-local NWS grid, 4-model ensemble &amp; live ASOS for ${escapeHtml(locName)}...</div>
+      <div class="header-status-sub">Syncing hyper-local NWS grid, 6-model ensemble &amp; live ASOS for ${escapeHtml(locName)}...</div>
       <div class="skeleton-line lg"></div>
       <div class="skeleton-line md"></div>
       <div class="skeleton-line sm"></div>
@@ -3005,7 +3005,7 @@ function renderProWinterCardHtml(win) {
       </div>
 
       <div class="winter-subsection-label">
-        <span>5-Model Snow / Ice Consensus (NWS · HRRR · NBM · ECMWF · GFS)</span>
+        <span>${spread.estimates?.length || 7}-Source Snow / Ice Consensus (${(spread.estimates?.map((e) => e.modelName) || ['NWS', 'HRRR', 'NBM', 'ECMWF', 'AIFS', 'ICON', 'GFS']).join(' · ')})</span>
         <span class="badge-${spread.agreementLabel === 'HIGH' ? 'green' : spread.agreementLabel === 'MODERATE' ? 'amber' : 'muted'}">Agreement: ${escapeHtml(spread.agreementLabel || 'N/A')} (${spread.tempSpreadF ?? 0}°F)</span>
       </div>
       ${(isWarmGroundMelts || isGrassSlushOnly) && Number(spread.snowMaxIn || 0) > 0 ? `<div class="metric-sub winter-spread-note">NWP models show raw aloft snow; NWS &amp; Sticking tile reflect actual ground accumulation</div>` : ''}
@@ -3019,7 +3019,7 @@ function renderProWinterCardHtml(win) {
             </div>
           `).join('')}
         </div>
-      ` : `<div class="metric-sub">NWS / HRRR / NBM / ECMWF / GFS comparison syncing...</div>`}
+      ` : `<div class="metric-sub">NWS / HRRR / NBM / ECMWF / AIFS / ICON / GFS comparison syncing...</div>`}
     </div>
   `;
 }

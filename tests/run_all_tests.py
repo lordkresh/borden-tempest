@@ -230,17 +230,17 @@ def run_suite_b_service_worker(report: VerificationReport, base_url: str, server
         css_txt = (APP_ROOT / "css" / "styles.css").read_text(encoding="utf-8")
 
         ver_ok = (
-            vjson.get("versionCode") == 17
-            and vjson.get("versionName") == "1.8.2"
-            and "borden-tempest-v1.8.2-b17" in sw_txt
+            vjson.get("versionCode") == 20
+            and vjson.get("versionName") == "1.9.0"
+            and "borden-tempest-v1.9.0-b20" in sw_txt
             and "cache: 'no-cache'" in sw_txt
-            and "versionCode: 17" in upd_txt
-            and "1.8.2" in upd_txt
+            and "versionCode: 20" in upd_txt
+            and "1.9.0" in upd_txt
             and "document.readyState === 'loading'" in app_txt
         )
         report.record(
             "B:PWA",
-            "Version consistency v1.8.2 / versionCode=17 / borden-tempest-v1.8.2-b17, SW no-cache shell revalidation & readyState cold-boot guard",
+            "Version consistency v1.9.0 / versionCode=20 / borden-tempest-v1.9.0-b20, SW no-cache shell revalidation & readyState cold-boot guard",
             ver_ok,
             f"version.json={vjson.get('versionName')}/b{vjson.get('versionCode')}",
         )
@@ -328,6 +328,10 @@ def run_suite_b_service_worker(report: VerificationReport, base_url: str, server
           await old10.put(new Request('/legacy-v180.txt'), new Response('stale'));
           const old11 = await caches.open('borden-tempest-v1.8.1-b16');
           await old11.put(new Request('/legacy-v181.txt'), new Response('stale'));
+          const old12 = await caches.open('borden-tempest-v1.8.2-b17');
+          await old12.put(new Request('/legacy-v182.txt'), new Response('stale'));
+          const old13 = await caches.open('borden-tempest-v1.8.3-b18');
+          await old13.put(new Request('/legacy-v183.txt'), new Response('stale'));
         })()
         """, await_promise=True)
 
@@ -396,11 +400,14 @@ def run_suite_b_service_worker(report: VerificationReport, base_url: str, server
             and "borden-tempest-v1.7.2-b14" not in cache_info.get("keys", [])
             and "borden-tempest-v1.8.0-b15" not in cache_info.get("keys", [])
             and "borden-tempest-v1.8.1-b16" not in cache_info.get("keys", [])
-            and "borden-tempest-v1.8.2-b17" in cache_info.get("keys", [])
+            and "borden-tempest-v1.8.2-b17" not in cache_info.get("keys", [])
+            and "borden-tempest-v1.8.3-b18" not in cache_info.get("keys", [])
+            and "borden-tempest-v1.8.4-b19" not in cache_info.get("keys", [])
+            and "borden-tempest-v1.9.0-b20" in cache_info.get("keys", [])
         )
         report.record(
             "B:SW",
-            "SW activate purges legacy caches (v1.5.0-b6..v1.8.1-b16) leaving v1.8.2-b17",
+            "SW activate purges legacy caches (v1.5.0-b6..v1.8.4-b19) leaving v1.9.0-b20",
             legacy_purged,
             f"keys={cache_info.get('keys')}",
         )
@@ -443,6 +450,7 @@ def run_suite_b_service_worker(report: VerificationReport, base_url: str, server
             f"{base_url}/ridge/KGWX/0.png",
             f"{base_url}/alerts/feed",
             f"{base_url}/observations/latest",
+            f"{base_url}/stations/KCRX/observations?limit=5",
             f"{base_url}/forecasts/daily",
             f"{base_url}/data/feed?f=geojson",
             f"{base_url}/data/feed?format=json",
@@ -1491,16 +1499,16 @@ def run_suite_c_e2e(report: VerificationReport, base_url: str, server: LocalAppS
             json.dumps(url_clean),
         )
 
-        # 1. Local version.json (versionCode=17) -> #update-banner MUST stay HIDDEN (zero false loop!)
-        banner_v17 = browser.evaluate(sid, "document.getElementById('update-banner')?.classList.contains('hidden')")
+        # 1. Local version.json (versionCode=20) -> #update-banner MUST stay HIDDEN (zero false loop!)
+        banner_v20 = browser.evaluate(sid, "document.getElementById('update-banner')?.classList.contains('hidden')")
         report.record(
             "C9:OTA_Clutter",
-            "OTA E2E: versionCode=17 keeps #update-banner hidden (zero false update loop)",
-            bool(banner_v17),
-            f"hidden={banner_v17}",
+            "OTA E2E: versionCode=20 keeps #update-banner hidden (zero false update loop)",
+            bool(banner_v20),
+            f"hidden={banner_v20}",
         )
 
-        # 2. Switch to Settings tab; test older versionCode=16 -> stays HIDDEN; newer versionCode=18 -> VISIBLE; back to 17 -> HIDDEN!
+        # 2. Switch to Settings tab; test older versionCode=19 -> stays HIDDEN; newer versionCode=21 -> VISIBLE; back to 20 -> HIDDEN!
         browser.evaluate(sid, "document.querySelector('.tab-btn[data-tab=\"settings\"]')?.click()")
         time.sleep(0.3)
 
@@ -1508,16 +1516,16 @@ def run_suite_c_e2e(report: VerificationReport, base_url: str, server: LocalAppS
             "/version.json",
             200,
             "application/json; charset=utf-8",
-            json.dumps({"versionCode": 16, "versionName": "1.8.1", "publishedAt": "2026-11-29T19:05:00Z"}).encode("utf-8"),
+            json.dumps({"versionCode": 19, "versionName": "1.8.4", "publishedAt": "2026-12-06T22:00:00Z"}).encode("utf-8"),
         )
         browser.evaluate(sid, "document.getElementById('btn-check-updates')?.click()")
         time.sleep(0.5)
-        banner_v16 = browser.evaluate(sid, "document.getElementById('update-banner')?.classList.contains('hidden')")
+        banner_v19 = browser.evaluate(sid, "document.getElementById('update-banner')?.classList.contains('hidden')")
         report.record(
             "C9:OTA_Clutter",
-            "OTA E2E: versionCode=16 keeps #update-banner hidden (UP_TO_DATE)",
-            bool(banner_v16),
-            f"hidden={banner_v16}",
+            "OTA E2E: versionCode=19 keeps #update-banner hidden (UP_TO_DATE)",
+            bool(banner_v19),
+            f"hidden={banner_v19}",
         )
 
         server.set_override(
@@ -1525,30 +1533,30 @@ def run_suite_c_e2e(report: VerificationReport, base_url: str, server: LocalAppS
             200,
             "application/json; charset=utf-8",
             json.dumps({
-                "versionCode": 18,
-                "versionName": "1.8.3",
-                "publishedAt": "2026-11-30T12:00:00Z",
+                "versionCode": 21,
+                "versionName": "1.9.1",
+                "publishedAt": "2026-12-12T12:00:00Z",
                 "releaseNotes": "Future OTA test release"
             }).encode("utf-8"),
         )
         browser.evaluate(sid, "document.getElementById('btn-check-updates')?.click()")
-        banner_v18_shown = wait_until(
+        banner_v21_shown = wait_until(
             lambda: browser.evaluate(sid, """
             (() => {
               const b = document.getElementById('update-banner');
               const t = document.getElementById('update-banner-title')?.textContent || '';
-              return Boolean(b && !b.classList.contains('hidden') && t.includes('1.8.3'));
+              return Boolean(b && !b.classList.contains('hidden') && t.includes('1.9.1'));
             })()
             """),
             timeout_s=5.0,
         )
         report.record(
             "C9:OTA_Clutter",
-            "OTA E2E: versionCode=18 surfaces #update-banner cleanly (Tempest v1.8.3 Ready)",
-            bool(banner_v18_shown),
+            "OTA E2E: versionCode=21 surfaces #update-banner cleanly (Tempest v1.9.1 Ready)",
+            bool(banner_v21_shown),
         )
 
-        # Clear override back to real version.json (versionCode=17) -> re-checking hides banner cleanly
+        # Clear override back to real version.json (versionCode=20) -> re-checking hides banner cleanly
         server.clear_overrides()
         browser.evaluate(sid, "document.getElementById('btn-check-updates')?.click()")
         banner_rehidden = wait_until(
@@ -1557,7 +1565,7 @@ def run_suite_c_e2e(report: VerificationReport, base_url: str, server: LocalAppS
         )
         report.record(
             "C9:OTA_Clutter",
-            "OTA E2E: returning to versionCode=17 re-hides #update-banner cleanly",
+            "OTA E2E: returning to versionCode=20 re-hides #update-banner cleanly",
             bool(banner_rehidden),
         )
 
@@ -2019,7 +2027,7 @@ def run_suite_c_e2e(report: VerificationReport, base_url: str, server: LocalAppS
           return {
             anchorTxt: anchorTxt.trim(),
             hasConsensus: Boolean(consCard),
-            has5Models: ['NWS', 'HRRR', 'NBM', 'ECMWF', 'GFS'].every((m) => consTxt.includes(m)),
+            has7Sources: ['NWS', 'HRRR', 'NBM', 'ECMWF', 'AIFS', 'ICON', 'GFS'].every((m) => consTxt.includes(m)),
             timingTxt: timingTxt.trim(),
             hasUtcAndValid: timingTxt.includes('UTC') && timingTxt.includes('Valid:') && timingTxt.includes('[F'),
             wofsTxt: wofsTxt.trim(),
@@ -2034,15 +2042,15 @@ def run_suite_c_e2e(report: VerificationReport, base_url: str, server: LocalAppS
             and "NWS MEG (97,47)" in v180_dom["anchorTxt"]
             and "Prentiss" in v180_dom["anchorTxt"]
             and v180_dom["hasConsensus"]
-            and v180_dom["has5Models"]
+            and v180_dom["has7Sources"]
             and v180_dom["hasUtcAndValid"]
             and v180_dom["wofsHref"] == "https://cbwofs.nssl.noaa.gov/forecast"
             and v180_dom["hasVerbatimAttr"]
             and v180_dom["hasStandby"]
         )
         report.record(
-            "C12:v180Parity",
-            "Dashboard renders Hyper-Local NWS MEG (97,47) anchor, 5-model #consensus-card, Model Init UTC+Local banner, WoFS Standby & verbatim NSSL attribution",
+            "C12:v190Parity",
+            "Dashboard renders Hyper-Local NWS MEG (97,47) anchor, 7-source #consensus-card (NWS+HRRR+NBM+ECMWF+AIFS+ICON+GFS), Model Init UTC+Local banner, WoFS Standby & verbatim NSSL attribution",
             v180_ok,
             json.dumps(v180_dom),
         )

@@ -8,6 +8,7 @@ import {
 import {
   RadarMapController,
   cleanReflectivityTileRgba,
+  clearCleanReflectivityTileCache,
   ensureCleanReflectivityProtocol
 } from '../js/radarMap.js';
 
@@ -731,6 +732,46 @@ describe('Radar Animation Loop, Lifecycle & Memory Leak Hardening (@pwa-engineer
     } finally {
       window.maplibregl = prevMapLibre;
       container?.querySelectorAll?.('.radar-map-fallback')?.forEach?.((el) => el.remove());
+    }
+  });
+
+  test('v1.8.3 Battery Optimization: tempest-clean:// 3m RAM LRU tile cache avoids duplicate PNG fetch & decode', async () => {
+    const prevMapLibre = window.maplibregl;
+    try {
+      clearCleanReflectivityTileCache();
+      const { lib } = makeMockMapLib();
+      const protocols = {};
+      lib.addProtocol = (name, fn) => { protocols[name] = fn; };
+      window.maplibregl = lib;
+      assertEqual(ensureCleanReflectivityProtocol(), true, 'Protocol registered for LRU test');
+
+      const srcCanvas = document.createElement('canvas');
+      srcCanvas.width = 64;
+      srcCanvas.height = 64;
+      const sctx = srcCanvas.getContext('2d');
+      sctx.fillStyle = '#ff0000';
+      sctx.fillRect(24, 24, 16, 16);
+      const rawPngBlob = await new Promise((resolve) => srcCanvas.toBlob(resolve, 'image/png'));
+      const rawPngBytes = await rawPngBlob.arrayBuffer();
+
+      let fetchCount = 0;
+      const tileUrl = `https://mesonet.agron.iastate.edu/cache/tile.py/1.0.0/nexrad-n0q-900913/5/8/44.png?t=${Date.now()}`;
+      await withMockFetch(async () => {
+        fetchCount += 1;
+        return new Response(rawPngBytes.slice(0), { status: 200, headers: { 'Content-Type': 'image/png' } });
+      }, async () => {
+        const r1 = await protocols['tempest-clean']({ url: `tempest-clean://${tileUrl}` }, new AbortController());
+        const r2 = await protocols['tempest-clean']({ url: `tempest-clean://${tileUrl}` }, new AbortController());
+        assertEqual(fetchCount, 1, '2nd request within 3m TTL hits RAM LRU cache without re-fetching');
+        assert(r1.data !== r2.data && r1.data.byteLength === r2.data.byteLength, 'Cached return provides independent ArrayBuffer copy');
+
+        clearCleanReflectivityTileCache();
+        await protocols['tempest-clean']({ url: `tempest-clean://${tileUrl}` }, new AbortController());
+        assertEqual(fetchCount, 2, 'clearCleanReflectivityTileCache() forces fresh tile fetch');
+      });
+    } finally {
+      clearCleanReflectivityTileCache();
+      window.maplibregl = prevMapLibre;
     }
   });
 });
